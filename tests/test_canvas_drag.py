@@ -65,7 +65,9 @@ if PdfEditorWindow:
         '_find_image_at_pos', '_find_shape_at_pos', '_find_stroke_at_pos',
         'commit_pending_format_change', '_find_table_at_pos', '_select_table',
         '_update_table_drag', '_clear_table_preview', '_is_table_preview_member', '_cancel_table_drag',
-        '_drag_past_threshold',
+        '_drag_past_threshold', '_extends_selection', '_object_at_pos', '_group_member_at',
+        '_selected_objects', '_set_object_selection', '_toggle_object_selection',
+        '_objects_in_rect', '_begin_selection_box', '_finish_selection_box', '_commit_group_edit',
     ):
         setattr(CanvasHarness, method, getattr(PdfEditorWindow, method))
     # Drag tests check exact positions; alignment guides are covered by ui_pro_features_smoke.
@@ -161,14 +163,17 @@ class CanvasDragTests(unittest.TestCase):
                 window.on_drag_update(gesture, 40, 0)
                 self.assertNotEqual(obj.bbox, old['bbox'])
 
-    def test_empty_canvas_does_not_start_object_drag(self):
+    def test_empty_canvas_starts_selection_box_not_object_drag(self):
         obj = self.objects()[2]
         window = CanvasHarness(obj)
         self.addCleanup(window.doc.close)
         gesture = SimpleNamespace(set_state=Mock())
         window.on_drag_begin(gesture, 400, 400)
         self.assertIsNone(window.dragged_object)
-        gesture.set_state.assert_called_with(Gtk.EventSequenceState.DENIED)
+        self.assertIsNotNone(window._selection_box)
+        window.on_drag_end(gesture, 1, 1)
+        self.assertIsNone(window._selection_box)
+        self.assertEqual(window.undo_manager.undo_stack, [])
 
     def test_text_corner_resize_scales_font_and_keeps_opposite_corner_fixed(self):
         from pdflx import pdf_handler

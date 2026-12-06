@@ -309,27 +309,30 @@ paned > separator:hover {
     font-feature-settings: "tnum";
 }
 
-.compact-page-slider {
+.status-zoom-slider {
     min-height: 18px;
-    margin: 0 8px 0 4px;
+    margin: 0 2px;
     padding: 0;
 }
 
-.compact-page-slider trough {
-    min-height: 3px;
+/* Fixed margin: some themes (Yaru) pull the trough in by 3px while fine-tuning,
+   which would give this thin trough a negative height. */
+.status-zoom-slider trough {
+    min-height: 4px;
+    margin: 0;
     border-radius: 3px;
     background-color: alpha(@theme_fg_color, 0.12);
 }
 
-.compact-page-slider highlight {
+.status-zoom-slider highlight {
     background-color: @accent_bg_color;
     border-radius: 3px;
 }
 
-.compact-page-slider slider {
-    min-height: 10px;
-    min-width: 10px;
-    margin: -4px;
+.status-zoom-slider slider {
+    min-height: 12px;
+    min-width: 12px;
+    margin: -5px;
     border-radius: 9999px;
 }
 

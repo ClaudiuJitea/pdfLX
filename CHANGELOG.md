@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.0 — 2026-12-06
+
+- Select several objects in Edit mode: Shift/Ctrl+click, or drag a box over
+  empty page space. Move, scale, nudge and delete them together.
+- Documents open fitted to the window width.
+- The status bar has a zoom slider; the page slider is gone.
+- Release builds are x86_64 only: the AppImage, the `_all.deb` and the
+  offline amd64 `.deb`. ARM (aarch64) builds are no longer published.
+
 ## 0.4.8 — 2026-10-26
 
 - Moved to PyMuPDF 2.0 (MuPDF 1.28.5). pdfLX now needs Python 3.11 or newer;

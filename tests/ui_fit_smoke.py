@@ -22,10 +22,9 @@ def assert_fit():
     assert session.doc and not session.fit_on_load, (window.pdf_scroll.get_width(), window.pdf_scroll.get_height(), window.pdf_view.get_mapped(), window.stack.get_visible_child_name())
     page = session.doc[session.current_page_index]
     width, height = window.pdf_scroll.get_width(), window.pdf_scroll.get_height()
-    expected = min((width - 32) / page.rect.width, (height - 32) / page.rect.height)
+    expected = (width - 32) / page.rect.width
     assert abs(window.zoom_level - expected) < 0.001, (window.zoom_level, expected)
     assert page.rect.width * window.zoom_level <= width - 31
-    assert page.rect.height * window.zoom_level <= height - 31
     assert not window.document_modified
 
 def check_initial():
@@ -48,7 +47,7 @@ def check_landscape():
 def check_restored():
     assert window.zoom_level == 1.25
     assert not first.fit_on_load
-    print('Loaded pages fit the canvas; tab zoom is preserved', flush=True)
+    print('Loaded pages fit the canvas width; tab zoom is preserved', flush=True)
 
 def run(callback):
     try:

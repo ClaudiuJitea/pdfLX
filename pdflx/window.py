@@ -40,6 +40,7 @@ from .signature_dialog import VisibleSignatureDialog, CertificateSignatureDialog
 from . import signatures
 from .table_dialog import TableDialog
 from .table_creation import create_table_objects, TableSelection
+from .object_group import ObjectGroup
 from . import utils
 from . import text_geometry
 from . import highlight_tools
@@ -104,6 +105,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.selected_table = None
         self.table_drag_state = None
         self.table_drag_table = None
+        self._selection_box = None
         self.selected_stroke = None
         self.text_edit_popover = None
         self.text_edit_view = None
@@ -1217,13 +1219,6 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.page_label.add_css_class("status-page-label")
         self.page_label.set_valign(Gtk.Align.CENTER)
 
-        self.page_slider = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 1, 2, 1)
-        self.page_slider.set_draw_value(False)
-        self.page_slider.set_size_request(110, -1)
-        self.page_slider.add_css_class("compact-page-slider")
-        self.page_slider.connect("value-changed", self._on_page_slider_changed)
-        self.page_slider.set_visible(False)
-
         self.next_button = Gtk.Button.new_from_icon_name("go-next-symbolic")
         self.next_button.set_tooltip_text(_("next_page_tip"))
         self.next_button.connect("clicked", self.on_next_page)
@@ -1232,7 +1227,6 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
         center_nav_box.append(self.prev_button)
         center_nav_box.append(self.page_label)
-        center_nav_box.append(self.page_slider)
         center_nav_box.append(self.next_button)
         self.status_bar_box.set_center_widget(center_nav_box)
 
@@ -1249,6 +1243,18 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.zoom_label.add_css_class("status-zoom-label")
         self.zoom_label.set_width_chars(5)
         self.zoom_label.set_valign(Gtk.Align.CENTER)
+        self.zoom_label.connect("notify::label", self._sync_zoom_slider)
+
+        # Logarithmic scale: equal drag distance doubles or halves the zoom.
+        self.zoom_slider = Gtk.Scale.new_with_range(
+            Gtk.Orientation.HORIZONTAL, math.log2(0.1), math.log2(8.0), 0.01)
+        self.zoom_slider.set_draw_value(False)
+        self.zoom_slider.set_value(0.0)
+        self.zoom_slider.set_size_request(120, -1)
+        self.zoom_slider.set_valign(Gtk.Align.CENTER)
+        self.zoom_slider.add_css_class("status-zoom-slider")
+        self.zoom_slider.set_tooltip_text(_("Zoom"))
+        self.zoom_slider.connect("value-changed", self._on_zoom_slider_changed)
 
         zoom_in = Gtk.Button.new_from_icon_name("editor-zoom-in-symbolic")
         zoom_in.set_tooltip_text(_("zoom_in_tip"))
@@ -1264,8 +1270,9 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.scroll_mode_button.connect('toggled',self._on_scroll_mode_changed)
         zoom_box.append(self.scroll_mode_button)
         zoom_box.append(zoom_out)
-        zoom_box.append(self.zoom_label)
+        zoom_box.append(self.zoom_slider)
         zoom_box.append(zoom_in)
+        zoom_box.append(self.zoom_label)
         self.status_bar_box.set_end_widget(zoom_box)
 
         for button in (self.prev_button, self.next_button, zoom_out, zoom_in):
@@ -2419,9 +2426,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         if hasattr(self, 'highlight_color_button'):
             self.highlight_color_button.set_sensitive(can_edit and has_doc)
 
-        if hasattr(self, 'page_slider'):
-            self.page_slider.set_sensitive(has_pages and page_count > 1)
-            self.page_slider.set_visible(has_pages and page_count > 1)
+        if hasattr(self, 'zoom_slider'):
+            self.zoom_slider.set_sensitive(has_pages)
 
         if hasattr(self, 'main_toolbar'):
             self.main_toolbar.set_visible(in_edit and has_doc)
@@ -2815,6 +2821,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.selected_table = None
         self.table_drag_state = None
         self.table_drag_table = None
+        self._selection_box = None
         self.hide_text_editor()
 
         if extract_objects:
@@ -3456,6 +3463,37 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             cr.stroke()
             cr.restore()
 
+        box = getattr(self, '_selection_box', None)
+        if box:
+            (sx, sy), (ex, ey), _kept = box
+            corners = [self._visual_to_unrotated_page_coords(x, y) for x, y in ((sx, sy), (ex, sy), (ex, ey), (sx, ey))]
+            accent = self._accent_rgba(area)
+            cr.save()
+            cr.move_to(*corners[0])
+            for corner in corners[1:]:
+                cr.line_to(*corner)
+            cr.close_path()
+            cr.set_source_rgba(accent.red, accent.green, accent.blue, 0.12)
+            cr.fill_preserve()
+            cr.set_source_rgba(accent.red, accent.green, accent.blue, 0.9)
+            cr.set_line_width(1.0 / self.zoom_level)
+            cr.stroke()
+            cr.restore()
+
+        group = getattr(self, 'selected_table', None)
+        if isinstance(group, ObjectGroup):
+            accent = self._accent_rgba(area)
+            cr.save()
+            cr.set_source_rgba(accent.red, accent.green, accent.blue, 0.8)
+            cr.set_line_width(1.0 / self.zoom_level)
+            cr.set_dash([3.0 / self.zoom_level, 2.0 / self.zoom_level])
+            for member in group.objects:
+                if member.bbox:
+                    mx0, my0, mx1, my1 = member.bbox
+                    cr.rectangle(mx0, my0, mx1 - mx0, my1 - my0)
+            cr.stroke()
+            cr.restore()
+
         selected_obj = getattr(self, 'selected_table', None) or self.selected_text or self.selected_image or self.selected_shape or self.selected_stroke
         if selected_obj and not self.dragged_object:
             is_image = isinstance(selected_obj, EditableImage)
@@ -3730,6 +3768,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
     def _is_table_preview_member(self, obj):
         table = getattr(self, 'table_drag_table', None)
         return (getattr(self, 'table_drag_state', None) is not None and table is not None
+                and not isinstance(table, ObjectGroup)
                 and any(obj is member for member in table.objects))
 
     def _cancel_table_drag(self):
@@ -3823,6 +3862,99 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.word_selection_mode = False
         self._update_ui_state()
         self.pdf_view.queue_draw()
+
+    def _accent_rgba(self, area):
+        found, rgba = area.get_style_context().lookup_color("accent_color")
+        if not found:
+            rgba = Gdk.RGBA()
+            rgba.parse("#3584e4")
+        return rgba
+
+    def _object_at_pos(self, page_x, page_y):
+        """The topmost editable object under a visual page point, as a click picks it."""
+        return (self._find_image_at_pos(page_x, page_y) or self._find_text_at_pos(page_x, page_y)
+                or self._find_shape_at_pos(page_x, page_y) or self._find_stroke_at_pos(page_x, page_y))
+
+    def _group_member_at(self, group, page_x, page_y):
+        """Whether a press lands on a member of the current multiple selection."""
+        if not isinstance(group, ObjectGroup):
+            return False
+        obj = self._object_at_pos(page_x, page_y)
+        return obj is not None and group.contains(obj)
+
+    def _selected_objects(self):
+        """Every selected canvas object, whatever kind of selection holds it."""
+        table = getattr(self, 'selected_table', None)
+        if table is not None:
+            return list(table.objects)
+        obj = (self.selected_text or self.selected_image or self.selected_shape
+               or getattr(self, 'selected_stroke', None))
+        return [obj] if obj is not None else []
+
+    def _set_object_selection(self, objects):
+        """Select one object as usual, or several as a group."""
+        self.commit_pending_format_change()
+        unique = []
+        for obj in objects:
+            if all(obj is not item for item in unique):
+                unique.append(obj)
+        self.selected_table = None
+        self.selected_text = self.selected_image = self.selected_shape = self.selected_stroke = None
+        self.word_selection_mode = False
+        if len(unique) > 1:
+            self.selected_table = ObjectGroup(unique)
+        elif unique:
+            obj = unique[0]
+            if isinstance(obj, EditableText):
+                self.selected_text = obj
+                self.pending_format_change_obj = obj
+                self.before_format_change_state = copy.deepcopy(obj.__dict__)
+                self._update_text_format_controls(obj)
+            elif isinstance(obj, EditableImage):
+                self.selected_image = obj
+            elif isinstance(obj, EditableShape):
+                self.selected_shape = obj
+            elif isinstance(obj, EditableStroke):
+                self.selected_stroke = obj
+        self._update_ui_state()
+        self.pdf_view.queue_draw()
+
+    def _toggle_object_selection(self, page_x, page_y):
+        """Shift/Ctrl+click: add the object under the pointer to the selection, or take it out."""
+        obj = self._object_at_pos(page_x, page_y)
+        if obj is None:
+            return
+        if self.inline_editor_widget is not None:
+            self._apply_and_hide_editor()
+        # A table joins or leaves the selection whole.
+        table = self._find_table_at_pos(page_x, page_y)
+        picked = table.objects if table else [obj]
+        current = self._selected_objects()
+        if any(item is obj for item in current):
+            current = [item for item in current if all(item is not other for other in picked)]
+        else:
+            current += picked
+        self._set_object_selection(current)
+
+    def _objects_in_rect(self, rect):
+        """Objects on the current page lying wholly inside an unrotated page rectangle."""
+        found = []
+        for collection in (self.editable_images, self.editable_texts, self.editable_shapes,
+                           getattr(self, 'editable_strokes', [])):
+            for obj in collection:
+                box = obj.bbox
+                if (obj.page_number == self.current_page_index and box
+                        and rect.x0 <= box[0] and box[2] <= rect.x1 and rect.y0 <= box[1] and box[3] <= rect.y1):
+                    found.append(obj)
+        return found
+
+    def _extends_selection(self, gesture):
+        """Shift or Ctrl held while pressing adds to the selection instead of replacing it."""
+        try:
+            state = gesture.get_current_event_state()
+            return bool(state & (Gdk.ModifierType.SHIFT_MASK | Gdk.ModifierType.CONTROL_MASK))
+        except (AttributeError, TypeError):
+            return False
 
     def _update_table_drag(self, offset_x, offset_y, keep_ratio=False):
         # The gesture owns its table; the selection may change mid-drag (double-click).
@@ -5398,7 +5530,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 self._schedule_fit_document(session)
 
     def _schedule_fit_document(self,session):
-        """Fit a newly loaded page after the canvas has received its allocation."""
+        """Fit a newly loaded page to the canvas width once the canvas has its allocation."""
         if getattr(self,'_fit_session',None) is session:
             return
         self._fit_session=session
@@ -5417,7 +5549,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             if allocations<2:
                 return GLib.SOURCE_CONTINUE
             page=session.doc[session.current_page_index]
-            zoom=min((width-32)/page.rect.width,(height-32)/page.rect.height)
+            # Fit the page width; long pages scroll vertically.
+            zoom=(width-32)/page.rect.width
             session._fit_viewport=(width,height)
             self._set_zoom(zoom,preserve_fit=True)
             session.fit_on_load=False
@@ -5705,35 +5838,37 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self._thumb_context_popover = popover
         popover.popup()
 
-    def _on_page_slider_changed(self, scale):
-        """Navigate to page when slider is dragged."""
-        if getattr(self, '_updating_page_slider', False):
+    def _on_zoom_slider_changed(self, scale):
+        """Zoom the document as the status bar slider moves."""
+        if getattr(self, '_updating_zoom_slider', False) or not self.doc:
             return
-        if not self.doc:
+        value = scale.get_value()
+        if abs(value) < 0.05:
+            value = 0.0  # snap to 100%
+        self._set_zoom(2 ** value)
+
+    def _sync_zoom_slider(self, label, pspec=None):
+        """Follow every zoom change (buttons, wheel, fit) with the slider."""
+        if not hasattr(self, 'zoom_slider'):
             return
-        target_page = int(round(scale.get_value())) - 1
-        page_count = pdf_handler.get_page_count(self.doc)
-        if 0 <= target_page < page_count and target_page != self.current_page_index:
-            self._load_page(target_page)
+        try:
+            zoom = float(label.get_text().rstrip('%')) / 100.0
+        except ValueError:
+            return
+        if zoom <= 0:
+            return
+        value = math.log2(zoom)
+        # The label is rounded to whole percents: ignore that rounding while dragging.
+        if abs(value - self.zoom_slider.get_value()) < 0.02:
+            return
+        self._updating_zoom_slider = True
+        self.zoom_slider.set_value(value)
+        self._updating_zoom_slider = False
 
     def update_page_label(self):
-        """Update the page indicator label with current page number and total count, and sync slider."""
+        """Update the page indicator label with current page number and total count."""
         count = pdf_handler.get_page_count(self.doc) if self.doc else 0
         self.page_label.set_text(_("page_info_count").format(self.current_page_index + 1, count) if count > 0 else _("page_info_count").format(0, 0))
-        if hasattr(self, 'page_slider'):
-            if count > 1:
-                self._updating_page_slider = True
-                self.page_slider.set_range(1, count)
-                self.page_slider.set_value(self.current_page_index + 1)
-                self._updating_page_slider = False
-                self.page_slider.set_sensitive(True)
-                self.page_slider.set_visible(True)
-            else:
-                self._updating_page_slider = True
-                self.page_slider.set_value(1)
-                self._updating_page_slider = False
-                self.page_slider.set_sensitive(False)
-                self.page_slider.set_visible(False)
 
     def on_thumbnail_selected(self, selection_model, position, n_items):
          """Navigate to page selected in the thumbnail sidebar."""
@@ -5922,10 +6057,18 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         
         self.commit_pending_format_change()
 
+        if self.tool_mode == "select" and n_press == 1 and self._extends_selection(gesture):
+            # Shift/Ctrl+click toggles one object; on empty space the selection box extends it.
+            self._toggle_object_selection(page_x_unzoomed, page_y_unzoomed)
+            return
+
         if self.tool_mode in ("select", "drag"):
             table = getattr(self, 'selected_table', None)
             handle = self._find_resize_handle_at_pos(x, y, table) if table else None
-            table = table if handle else self._find_table_at_pos(page_x_unzoomed, page_y_unzoomed)
+            if handle or self._group_member_at(table, page_x_unzoomed, page_y_unzoomed):
+                pass
+            else:
+                table = self._find_table_at_pos(page_x_unzoomed, page_y_unzoomed)
             if table and n_press == 1:
                 if self.inline_editor_widget is not None:
                     self._apply_and_hide_editor()
@@ -6474,7 +6617,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             return False
 
         if (ctrl and keyval in (Gdk.KEY_c, Gdk.KEY_C)
-                and getattr(self, 'selected_table', None) and self.inline_editor_widget is None):
+                and getattr(self, 'selected_table', None) and self.inline_editor_widget is None
+                and not isinstance(self.selected_table, ObjectGroup)):
             self.copy_table()
             return True
 
@@ -6585,6 +6729,18 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                     self.selected_image = None
                     self._update_ui_state()
         # Arrow key nudge movement (1pt normal / 10pt with Shift) for selected objects
+        group = getattr(self, 'selected_table', None)
+        if (isinstance(group, ObjectGroup) and self.inline_editor_widget is None and not self.view_mode
+                and keyval in (Gdk.KEY_Left, Gdk.KEY_Right, Gdk.KEY_Up, Gdk.KEY_Down)):
+            step = 10.0 if bool(state & Gdk.ModifierType.SHIFT_MASK) else 1.0
+            dx = {Gdk.KEY_Left: -step, Gdk.KEY_Right: step}.get(keyval, 0.0)
+            dy = {Gdk.KEY_Up: -step, Gdk.KEY_Down: step}.get(keyval, 0.0)
+            old_states = [copy.deepcopy(obj.__dict__) for obj in group.objects]
+            x0, y0, x1, y1 = group.bbox
+            group.transform(old_states, (x0, y0, x1, y1), (x0 + dx, y0 + dy, x1 + dx, y1 + dy))
+            self._commit_group_edit(group, old_states, [copy.deepcopy(obj.__dict__) for obj in group.objects])
+            self.pdf_view.queue_draw()
+            return True
         if self.inline_editor_widget is None and keyval in (Gdk.KEY_Left, Gdk.KEY_Right, Gdk.KEY_Up, Gdk.KEY_Down):
             selected_obj = self.selected_text or self.selected_image or self.selected_shape or getattr(self, 'selected_stroke', None)
             if selected_obj:
@@ -6792,16 +6948,32 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             if form_field_at_point(self.doc,self.current_page_index,native):
                 gesture.set_state(Gtk.EventSequenceState.DENIED)
                 return
+        extend = self.tool_mode == 'select' and self._extends_selection(gesture)
+        if extend and not self._group_member_at(getattr(self, 'selected_table', None), page_x, page_y):
+            if self._object_at_pos(page_x, page_y) is not None:
+                # Shift/Ctrl+click toggles the object; it must not start moving it.
+                gesture.set_state(Gtk.EventSequenceState.DENIED)
+                return
+            self._begin_selection_box(gesture, page_x, page_y, extend=True)
+            return
         if self.tool_mode in ("select", "drag") and self.inline_editor_widget is None:
             table = getattr(self, 'selected_table', None)
             handle = self._find_resize_handle_at_pos(start_x, start_y, table) if table else None
-            table = table if handle else self._find_table_at_pos(page_x, page_y)
+            if not (handle or self._group_member_at(table, page_x, page_y)):
+                table = self._find_table_at_pos(page_x, page_y)
             if table:
                 self.commit_pending_format_change()
                 self._select_table(table)
                 self.table_drag_state = [copy.deepcopy(obj.__dict__) for obj in table.objects]
                 self.table_drag_table = table
                 self.table_drag_bbox = table.bbox
+                if isinstance(table, ObjectGroup):
+                    # Members keep their place on the page; their outlines follow the pointer.
+                    self.table_resize_handle = handle
+                    if hasattr(self.pdf_view, 'set_cursor'):
+                        self.pdf_view.set_cursor(Gdk.Cursor.new_from_name(self._handle_cursor_name(handle) if handle else 'move'))
+                    gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+                    return
                 self._table_preview_doc = fitz.open(stream=self.doc.tobytes(), filetype='pdf')
                 key = (id(self.doc), table.page_number)
                 pdf_handler._page_snapshots[id(self._table_preview_doc), table.page_number] = pdf_handler._page_snapshots[key]
@@ -6940,6 +7112,9 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         if self.tool_mode in ("select", "drag"):
             self.dragged_object = self._find_image_at_pos(page_x, page_y) or self._find_text_at_pos(page_x, page_y) or self._find_shape_at_pos(page_x, page_y) or self._find_stroke_at_pos(page_x, page_y)
             if not self.dragged_object:
+                if self.tool_mode == 'select' and self.inline_editor_widget is None:
+                    self._begin_selection_box(gesture, page_x, page_y)
+                    return
                 gesture.set_state(Gtk.EventSequenceState.DENIED)
                 return
         else:
@@ -6961,6 +7136,34 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self.drag_object_start_pos = (x1, y1)
         else:
             gesture.set_state(Gtk.EventSequenceState.DENIED)
+
+    def _commit_group_edit(self, table, old_states, new_states):
+        """Record a table or multiple selection transform as one undo step."""
+        if isinstance(table, ObjectGroup) and not all(
+                getattr(obj, 'is_new', False) or getattr(obj, '_ghost_redacted', False)
+                for obj in table.objects):
+            # Original page content must be erased from where it was, one object at a time.
+            command = CompositeCommand(self, [EditObjectCommand(self, obj, old, new)
+                                              for obj, old, new in zip(table.objects, old_states, new_states)])
+        else:
+            command = EditTableCommand(self, table.objects, old_states, new_states)
+        command.execute()
+        self.undo_manager.add_command(command)
+
+    def _begin_selection_box(self, gesture, page_x, page_y, extend=False):
+        """Drag on empty page space to select every object inside the box."""
+        gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+        self._selection_box = [(page_x, page_y), (page_x, page_y),
+                               self._selected_objects() if extend else []]
+
+    def _finish_selection_box(self, moved):
+        (sx, sy), (ex, ey), kept = self._selection_box
+        self._selection_box = None
+        if moved:
+            corners = [self._visual_to_unrotated_page_coords(x, y) for x, y in ((sx, sy), (ex, ey))]
+            rect = fitz.Rect(corners[0], corners[1]).normalize()
+            self._set_object_selection(kept + self._objects_in_rect(rect))
+        self.pdf_view.queue_draw()
 
     def _begin_highlighter_stroke(self, gesture, page_x, page_y):
         """Start a freehand pen or highlighter stroke at a visual page point."""
@@ -7017,6 +7220,11 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             return
         if hasattr(self,'stamp_interaction') and self.stamp_interaction.drag:
             self.stamp_interaction.update(offset_x/self.zoom_level,offset_y/self.zoom_level)
+            return
+        if getattr(self, '_selection_box', None):
+            (sx, sy), _end, _kept = self._selection_box
+            self._selection_box[1] = (sx + offset_x / self.zoom_level, sy + offset_y / self.zoom_level)
+            self.pdf_view.queue_draw()
             return
         if getattr(self, '_erase_drag', None):
             (sx, sy), _end = self._erase_drag
@@ -7360,6 +7568,9 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self.stamp_interaction.end(offset_x/self.zoom_level,offset_y/self.zoom_level)
             return
         moved = abs(offset_x) > 2 or abs(offset_y) > 2
+        if getattr(self, '_selection_box', None):
+            self._finish_selection_box(moved)
+            return
         if getattr(self, '_erase_drag', None):
             (sx, sy), (ex, ey) = self._erase_drag
             self._erase_drag = None
@@ -7499,9 +7710,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self.table_drag_table = None
             self.table_resize_handle = None
             if any(old['bbox'] != new['bbox'] for old, new in zip(old_states, new_states)):
-                command = EditTableCommand(self, table.objects, old_states, new_states)
-                command.execute()
-                self.undo_manager.add_command(command)
+                self._commit_group_edit(table, old_states, new_states)
             self.pdf_view.queue_draw()
             return
 

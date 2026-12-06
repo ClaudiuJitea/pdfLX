@@ -213,6 +213,13 @@ Text selection borders expand as you type, including multiline text. After
 finishing an edit, drag a corner handle to resize the text proportionally.
 Resizing scales the font and supports saving and undo/redo.
 Editing a tilted text box hides its previous rendered text during typing.
+To select several objects with the Select tool, **Shift+click** or **Ctrl+click**
+each one (click again to deselect it), or drag a box on empty page space to select
+everything wholly inside it; hold Shift or Ctrl while dragging to add to the
+selection. Drag any selected object to move them all, drag a corner handle to
+scale them together, use the arrow keys to nudge them, or press Delete to remove
+them. Each of these is a single undo step.
+The status bar zoom slider sets the zoom between 10% and 800%.
 Right-click an element in Edit mode for **Delete**, **Duplicate**, and
 **Properties**. This works for text, shapes, images/signatures, pen strokes,
 grouped tables, annotations/stamps, and form fields. Deletion is immediate and
@@ -231,7 +238,8 @@ after moving, resizing, undo, or redo. It hides in View mode. Styling follows
 movement, resizing, duplication, and saving.
 Images remain embedded at their original resolution; clipping and framing use
 native PDF graphics rather than permanently changing the source image.
-Opened and newly created documents default to Fit View, showing the whole page.
+Opened and newly created documents fit the page width to the window; scroll
+to see the rest of a tall page.
 The fit follows window and sidebar resizing until you change the zoom manually.
 Each tab preserves subsequent zoom adjustments.
 In View mode, double-click the page for document-only fullscreen, hiding the

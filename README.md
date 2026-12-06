@@ -78,7 +78,7 @@ Download `pdflx_<version>_all.deb` from the
 [latest release](https://github.com/ClaudiuJitea/pdfLX/releases/latest) and install it:
 
 ```sh
-sudo apt install ./pdflx_0.4.8_all.deb
+sudo apt install ./pdflx_0.5.0_all.deb
 ```
 
 This installs the **pdfLX** launcher and the `pdflx-cli` command. Requirements: Ubuntu
@@ -86,13 +86,12 @@ This installs the **pdfLX** launcher and the `pdflx-cli` command. Requirements: 
 dependencies; the installer downloads the Python libraries (PyMuPDF, pdf2docx, pyHanko)
 into `/opt/pdflx/.venv`, so internet access is needed during installation.
 
-No internet on the target computer? Use `pdflx_<version>_offline_amd64.deb` (or
-`_offline_arm64.deb` for ARM) instead: it includes the Python libraries (about 300 MB) and
+No internet on the target computer? Use `pdflx_<version>_offline_amd64.deb` instead: it includes the Python libraries (about 300 MB) and
 installs without a network connection.
 
 ### AppImage (most Linux distributions)
 
-Download `pdflx-x86_64.AppImage` (or `pdflx-aarch64.AppImage` for ARM) from the
+Download `pdflx-x86_64.AppImage` from the
 [latest release](https://github.com/ClaudiuJitea/pdfLX/releases/latest), then:
 
 ```sh
