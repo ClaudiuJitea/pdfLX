@@ -1,11 +1,13 @@
 """Printing: page rendering, the print job runner and the system dialog fallback."""
-import logging
 import io
+import logging
+import os
+import tempfile
 import traceback
 
 import gi
 gi.require_version('Gtk', '4.0')
-from gi.repository import Gtk
+from gi.repository import GLib, Gtk
 import cairo
 try:
     import pymupdf as fitz
@@ -19,6 +21,10 @@ logger = logging.getLogger(__name__)
 # producing huge spool files.
 MAX_PRINT_DPI = 300
 SCALE_FIT, SCALE_SHRINK, SCALE_ACTUAL = 'fit', 'shrink', 'actual'
+SIDES = {Gtk.PrintDuplex.SIMPLEX: 'one-sided', Gtk.PrintDuplex.HORIZONTAL: 'two-sided-long-edge',
+         Gtk.PrintDuplex.VERTICAL: 'two-sided-short-edge'}
+PRINTER_TIMEOUT = 30  # seconds to wait for a printer that does not answer
+_submitting: list = []  # jobs on their way to the print system
 
 
 def page_surface(page, scale, gray=False):
@@ -59,31 +65,69 @@ def draw_page(cr, page, area_w, area_h, mode=SCALE_FIT, gray=False, dpi=MAX_PRIN
     cr.restore()
 
 
-def run_print(parent_window, doc, job):
+def run_print(parent_window, doc, job, on_done):
     """Print without the system dialog using the choices in ``job``.
 
     ``job`` keys: pages (0-based list), printer (Gtk.Printer or None),
     export_path (for Print to File), copies, collate, orientation
     ('auto'|'portrait'|'landscape'), paper (Gtk.PaperSize), scaling, gray,
-    duplex (Gtk.PrintDuplex). Returns (ok, message).
+    duplex (Gtk.PrintDuplex). ``on_done(ok, message)`` is called once: right away
+    for a file, and when the print system has taken the job for a printer.
     """
-    pages = list(job['pages'])
-    if not doc or not pages:
-        return False, _('print_no_doc')
+    if not doc or not job['pages']:
+        on_done(False, _('print_no_doc'))
+        return
+    printer, copies = job.get('printer'), job.get('copies', 1)
     settings = Gtk.PrintSettings()
-    settings.set_n_copies(job.get('copies', 1))
+    settings.set_n_copies(copies)
     settings.set_collate(job.get('collate', True))
     settings.set_use_color(not job.get('gray', False))
-    settings.set_duplex(job.get('duplex', Gtk.PrintDuplex.SIMPLEX))
-    printer = job.get('printer')
+    duplex = job.get('duplex', Gtk.PrintDuplex.SIMPLEX)
+    settings.set_duplex(duplex)
+    # GTK only passes options named cups-* on; its own dialog adds this one itself.
+    settings.set('cups-sides', SIDES[duplex])
     if printer is not None:
         settings.set_printer(printer.get_name())
     setup = Gtk.PageSetup()
     setup.set_paper_size_and_default_margins(job['paper'])
-    orientation = job.get('orientation', 'auto')
-    if orientation == 'landscape':
+    if job.get('orientation') == 'landscape':
         setup.set_orientation(Gtk.PageOrientation.LANDSCAPE)
 
+    def finish(ok, message):
+        if ok:
+            parent_window._print_settings = settings
+            parent_window._page_setup = setup
+        on_done(ok, message)
+
+    if job.get('export_path') or printer is None or not printer.accepts_pdf():
+        finish(*_run_operation(parent_window, doc, job, settings, setup, job.get('export_path')))
+        return
+    # Lay the pages out in a temporary PDF and hand that to the printer. Asking
+    # Gtk.PrintOperation to print without its dialog can wait for the printer forever.
+    handle, path = tempfile.mkstemp(prefix='pdflx-print-', suffix='.pdf')
+    os.close(handle)
+
+    def sent(ok, message):
+        try:
+            os.unlink(path)
+        except OSError:
+            logger.warning('Could not remove %s', path)
+        finish(ok, message)
+
+    single = settings.copy()
+    single.set_n_copies(1)  # the printer makes the copies
+    ok, message = _run_operation(parent_window, doc, job, single, setup, path)
+    if not ok:
+        sent(ok, message)
+        return
+    paper = Gtk.PageSetup()  # landscape pages are already landscape in the file
+    paper.set_paper_size_and_default_margins(job['paper'])
+    _submit(parent_window.get_application(), printer, path, job.get('name') or 'pdfLX', settings, paper, sent)
+
+
+def _run_operation(parent_window, doc, job, settings, setup, export_path=None):
+    """Lay out and draw the pages, into ``export_path`` if given. Returns (ok, message)."""
+    pages, orientation = list(job['pages']), job.get('orientation', 'auto')
     operation = Gtk.PrintOperation.new()
     operation.set_print_settings(settings)
     operation.set_default_page_setup(setup)
@@ -109,8 +153,8 @@ def run_print(parent_window, doc, job):
     operation.connect('request-page-setup', request_setup)
     operation.connect('draw-page', draw)
     action = Gtk.PrintOperationAction.PRINT
-    if job.get('export_path'):
-        operation.set_export_filename(job['export_path'])
+    if export_path:
+        operation.set_export_filename(export_path)
         action = Gtk.PrintOperationAction.EXPORT
     try:
         result = operation.run(action, parent_window)
@@ -121,9 +165,54 @@ def run_print(parent_window, doc, job):
         return False, _('print_error_occurred')
     if result == Gtk.PrintOperationResult.CANCEL:
         return False, None
-    parent_window._print_settings = settings
-    parent_window._page_setup = setup
     return True, _('print_success')
+
+
+def _submit(app, printer, path, title, settings, setup, on_done):
+    """Send the PDF at ``path`` to ``printer`` and report through ``on_done(ok, message)``."""
+    state = {'open': True, 'timer': 0}
+    _submitting.append(state)
+    if app is not None:
+        app.hold()  # closing the window must not lose the job
+
+    def finish(ok, message):
+        if not state['open']:
+            return
+        state['open'] = False
+        _submitting.remove(state)
+        if state['timer']:
+            GLib.source_remove(state['timer'])
+        on_done(ok, message)
+        if app is not None:
+            app.release()
+
+    def sent(_job, *details):
+        error = next((item for item in details if isinstance(item, GLib.Error)), None)
+        finish(error is None, _('print_success') if error is None else _('print_start_failed').format(error.message))
+
+    def send():
+        try:
+            state['job'] = Gtk.PrintJob.new(title, printer, settings, setup)
+            state['job'].set_source_file(path)
+            state['job'].send(sent)
+        except GLib.Error as error:
+            finish(False, _('print_start_failed').format(error.message))
+
+    def no_answer():
+        state['timer'] = 0
+        finish(False, _('print_no_answer', printer.get_name()))
+        return False
+
+    def details(_printer, success):
+        if state['open'] and 'job' not in state:
+            send() if success else finish(False, _('print_no_answer', printer.get_name()))
+
+    if printer.has_details():
+        send()
+    else:
+        state['timer'] = GLib.timeout_add_seconds(PRINTER_TIMEOUT, no_answer)
+        printer.connect('details-acquired', details)
+        printer.request_details()
 
 
 def print_document(parent_window, doc):

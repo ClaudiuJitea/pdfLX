@@ -2,6 +2,7 @@
 import math
 import pymupdf as fitz
 from urllib.parse import unquote_to_bytes
+from .i18n import _
 
 
 def decode_button_state(value):
@@ -18,14 +19,14 @@ def apply_options(widget,options=None):
              'tooltip','multiline','readonly','editable_choice','button_caption','button_action','button_page',
              'button_url','button_format','button_script',
              'password','comb','multi_select','border_style','max_length'}
-    if set(options)-allowed:raise ValueError('Unknown form field setting.')
+    if set(options)-allowed:raise ValueError(_('form_unknown_form_field_setting'))
     for key in ('font_size','border_width'):
         if key in options and (not math.isfinite(float(options[key])) or options[key]<0):
-            raise ValueError('Font and border sizes must be non-negative finite numbers.')
+            raise ValueError(_('form_font_border_sizes_must_non'))
     for key in ('text_color','fill_color','border_color'):
         value=options.get(key)
         if value is not None and (len(value) not in (1,3,4) or any(not math.isfinite(c) or not 0<=c<=1 for c in value)):
-            raise ValueError('Invalid form field color.')
+            raise ValueError(_('form_invalid_form_field_color'))
     for key,attr in (('font_size','text_fontsize'),('font','text_font'),('text_color','text_color'),
                      ('fill_color','fill_color'),('border_color','border_color'),('border_width','border_width'),
                      ('tooltip','field_label')):
@@ -35,19 +36,19 @@ def apply_options(widget,options=None):
     if widget.field_type==fitz.PDF_WIDGET_TYPE_BUTTON:
         if 'button_caption' in options:
             caption=str(options['button_caption']).strip()
-            if not caption:raise ValueError('Enter a button label.')
+            if not caption:raise ValueError(_('form_enter_button_label'))
             widget.button_caption=caption
         if not widget.text_fontsize:
             widget.text_fontsize=max(5,min(11,widget.rect.height*.5,
-                widget.rect.width/max(1,len(widget.button_caption or 'Reset form'))/0.6))
+                widget.rect.width/max(1,len(widget.button_caption or _('form_reset_form')))/0.6))
     if 'border_style' in options:
         style=BORDER_STYLES.get(options['border_style'])
-        if style is None:raise ValueError('Unknown border style.')
+        if style is None:raise ValueError(_('form_unknown_border_style'))
         widget.border_style=style
         widget.border_dashes=[3,2] if style=='D' else None
     if 'max_length' in options and widget.field_type==fitz.PDF_WIDGET_TYPE_TEXT:
         limit=int(options['max_length'])
-        if limit<0:raise ValueError('The character limit cannot be negative.')
+        if limit<0:raise ValueError(_('form_character_limit_cannot_negative'))
         widget.text_maxlen=limit
     for key,flag,kind in (('readonly',fitz.PDF_FIELD_IS_READ_ONLY,None),
                           ('multiline',fitz.PDF_TX_FIELD_IS_MULTILINE,fitz.PDF_WIDGET_TYPE_TEXT),
@@ -115,12 +116,12 @@ def normalize_choices(values):
     for value in values:
         if isinstance(value,(tuple,list)) and len(value)==2:
             item=(str(value[0]).strip(),str(value[1]).strip())
-            if not all(item):raise ValueError('Choice labels and export values cannot be empty.')
+            if not all(item):raise ValueError(_('form_choice_labels_export_values_cannot'))
         else:
             item=str(value).strip()
             if not item:continue
         if item not in result:result.append(item)
     exports=[pair[0] for pair in choice_options(result)]
-    if len(set(exports))<2:raise ValueError('Enter at least two different choices, one per line.')
-    if len(set(exports))!=len(exports):raise ValueError('Choice export values must be unique.')
+    if len(set(exports))<2:raise ValueError(_('form_enter_least_two_different_choices'))
+    if len(set(exports))!=len(exports):raise ValueError(_('form_choice_export_values_must_unique'))
     return result

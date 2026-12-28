@@ -38,6 +38,7 @@ class PreferencesDialog(Adw.PreferencesDialog):
         opening = Adw.PreferencesGroup(title=_('prefs_group_opening'))
         self.zoom = self._combo(opening, 'prefs_open_zoom', 'open_zoom', ZOOM_CHOICES, 'width', 'prefs_zoom_')
         self.layout = self._combo(opening, 'menu_page_layout', 'open_layout', LAYOUT_CHOICES, 'page', 'layout_')
+        self.restore = self._switch(opening, 'prefs_restore_tabs', 'restore_tabs', True)
         self.resume = self._switch(opening, 'prefs_resume', 'open_resume', True)
         self.edit = self._switch(opening, 'prefs_edit_mode', 'open_in_edit_mode', False)
         page.add(opening)

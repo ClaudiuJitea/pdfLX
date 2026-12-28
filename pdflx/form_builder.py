@@ -5,6 +5,7 @@ import re
 import pymupdf as fitz
 
 from .i18n import get_setting, set_setting
+from .i18n import _
 
 DEFAULT_STYLE = {
     'font': 'Helv', 'font_size': 10.0, 'text_color': (0.1, 0.1, 0.1),
@@ -276,14 +277,14 @@ def field_options(preset, values):
     if preset in BUTTON_PRESETS:
         action = 'submit' if preset == 'submit' else values.get('action', 'reset')
         if action not in BUTTON_COLORS:
-            raise ValueError('Choose a supported button action.')
+            raise ValueError(_('form_choose_supported_button_action'))
         options['fill_color'] = values.get('button_color', BUTTON_COLORS[action])
         options['text_color'] = (1, 1, 1)
         options['border_color'] = None
         options['font_size'] = 0
         page = int(values.get('page', 0) or 0)
-        default = {'submit': 'Submit', 'reset': 'Reset form', 'print': 'Print', 'url': 'Open link',
-                   'goto': f'Go to page {page + 1}', 'javascript': 'Run'}[action]
+        default = {'submit': _('form_submit'), 'reset': _('form_reset_form'), 'print': _('form_print'), 'url': _('form_open_link'),
+                   'goto': _('form_go_to_page', page + 1), 'javascript': _('form_run')}[action]
         options['button_caption'] = values.get('caption') or default
         options['button_action'] = action
         if action == 'submit':

@@ -5,8 +5,8 @@ import threading
 
 import gi
 
-gi.require_version("Gtk", "4.0")
-gi.require_version("Adw", "1")
+gi.require_version('Gtk', "4.0")
+gi.require_version('Adw', "1")
 from gi.repository import Adw, Gdk, GLib, Gtk
 
 from .i18n import _
@@ -168,14 +168,14 @@ class CertificateSignatureDialog(Adw.Window):
         self._add_field(_("signature_field"), self.field)
         from .certificate_appearance import TEMPLATES
         self.template=Gtk.DropDown.new_from_strings(TEMPLATES)
-        self._add_field('Signature design',self.template)
+        self._add_field(_('sign_signature_design'),self.template)
         self.preview=Gtk.Picture(can_shrink=True,content_fit=Gtk.ContentFit.CONTAIN)
         self.preview.set_size_request(360,112)
         self.body.append(self.preview)
-        self.place_button=Gtk.Button(label='Place on Document…')
+        self.place_button=Gtk.Button(label=_('sign_place_document'))
         self.place_button.connect('clicked',self._place)
         self.body.append(self.place_button)
-        self.position=Gtk.Label(label='Drag a rectangle on the page to position and size the signature.',wrap=True,xalign=0)
+        self.position=Gtk.Label(label=_('sign_drag_rectangle_page_position_size'),wrap=True,xalign=0)
         self.position.add_css_class('dim-label');self.body.append(self.position)
         self.field.connect('notify::selected',self._selection_changed)
         self.template.connect('notify::selected',self._preview)
@@ -216,20 +216,20 @@ class CertificateSignatureDialog(Adw.Window):
     def _selection_changed(self,*args):
         existing=self.field.get_selected()!=0
         self.place_button.set_sensitive(not existing)
-        if existing:self.position.set_text('The existing signature field determines the position and size.')
+        if existing:self.position.set_text(_('sign_existing_signature_field_determines_position'))
         elif self.placement:self.position.set_text(f"Placed on page {self.placement['page']+1}. Place again to move or resize.")
-        else:self.position.set_text('Drag a rectangle on the page to position and size the signature.')
+        else:self.position.set_text(_('sign_drag_rectangle_page_position_size'))
         self.sign_button.set_sensitive(bool(self.certificate_path and (existing or self.placement)))
 
     def _place(self,*args):
         parent=self.get_transient_for()
         if parent.doc is not self.source_doc:
-            self.progress.set_text('The document changed. Reopen certificate signing.');return
+            self.progress.set_text(_('sign_document_changed_reopen_certificate_signing'));return
         parent.on_tool_selected(None,'certificate_signature')
         from .certificate_placement import CertificatePlacement
         parent._certificate_placement=CertificatePlacement(parent,self)
         self.set_visible(False)
-        parent.status_label.set_text('Drag on the page to place and size the certificate signature. Escape returns to signing.')
+        parent.status_label.set_text(_('sign_drag_page_place_size_certificate'))
         parent.pdf_view.grab_focus()
 
     def accept_placement(self,placement):
@@ -259,7 +259,7 @@ class CertificateSignatureDialog(Adw.Window):
 
     def _choose_output(self, button):
         if self.get_transient_for().doc is not self.source_doc:
-            self.progress.set_text('The document changed. Reopen certificate signing.');return
+            self.progress.set_text(_('sign_document_changed_reopen_certificate_signing'));return
         if self.field.get_selected()==0 and not self.placement:
             self._place();return
         pdf_filter = Gtk.FileFilter(name="PDF")

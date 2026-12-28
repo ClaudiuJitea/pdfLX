@@ -95,7 +95,7 @@ class PdfEditorWindow(TabsMixin, LayoutMixin, ToolbarsMixin, ActionsMixin, Files
         self.selected_stroke = None
         self.text_edit_popover = None
         self.text_edit_view = None
-        self.is_saving = False
+        self.remembers_tabs = desktop.is_real_app(self)
         self.dragged_object = None
         self.drag_start_pos = (0, 0)
         self.drag_object_start_pos = (0, 0)
@@ -168,6 +168,10 @@ class PdfEditorWindow(TabsMixin, LayoutMixin, ToolbarsMixin, ActionsMixin, Files
         """Prompt to save unsaved changes in all open tabs before closing the window."""
         if self._closing:
             return True  # a question from an earlier request is still open
+        for session in self.sessions:
+            if session.saving:
+                self._close_after_save(session, self.close)
+                return True
         self._closing = True
         try:
             declined, self._close_declined = self._close_declined, set()
@@ -183,6 +187,7 @@ class PdfEditorWindow(TabsMixin, LayoutMixin, ToolbarsMixin, ActionsMixin, Files
                 declined.add(session.session_id)
             if desktop.is_real_app(self):
                 desktop.remember_window(self)
+            self._store_open_tabs()
             self.recovery.stop()
             for session in list(self.sessions):
                 self.remove_session(session)

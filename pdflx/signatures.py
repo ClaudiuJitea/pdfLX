@@ -10,6 +10,8 @@ try:
 except ImportError:
     import fitz
 
+from .i18n import _
+
 
 class SignatureError(ValueError):
     pass
@@ -20,11 +22,11 @@ def drawn_signature_png(strokes, width=600, height=200):
     paths = [[(max(0, min(width, float(x))), max(0, min(height, float(y))))
               for x, y in stroke] for stroke in strokes if len(stroke) >= 2]
     if not paths:
-        raise SignatureError("Draw a signature first.")
+        raise SignatureError(_('sign_draw_signature_first'))
     points = [point for stroke in paths for point in stroke]
     xs, ys = zip(*points)
     if max(xs) - min(xs) < 2 and max(ys) - min(ys) < 2:
-        raise SignatureError("Draw a signature first.")
+        raise SignatureError(_('sign_draw_signature_first'))
     clip = fitz.Rect(max(0, min(xs)-4), max(0, min(ys)-4),
                      min(width, max(xs)+4), min(height, max(ys)+4))
     with fitz.open() as doc:
@@ -43,14 +45,14 @@ def signature_image_png(data):
     try:
         pixmap = fitz.Pixmap(data)
         if pixmap.width < 1 or pixmap.height < 1:
-            raise SignatureError("The image is empty.")
+            raise SignatureError(_('sign_image_empty'))
         if pixmap.colorspace is None:
-            raise SignatureError("The image has no color information.")
+            raise SignatureError(_('sign_image_has_no_color_information'))
         if pixmap.colorspace.n != 3:
             pixmap = fitz.Pixmap(fitz.csRGB, pixmap)
         return pixmap.tobytes("png")
     except Exception as error:
-        raise SignatureError("Choose a valid PNG or JPEG signature image.") from error
+        raise SignatureError(_('sign_choose_valid_png_jpeg_signature')) from error
 
 
 def signature_placement(page, image_bytes, x, y):
@@ -73,11 +75,11 @@ def prepare_signing_pdf(doc, source_path=None, modified=False):
     signed = any(widget.field_type == fitz.PDF_WIDGET_TYPE_SIGNATURE and widget.is_signed
                  for page in doc for widget in page.widgets() or ())
     if signed and modified:
-        raise SignatureError("This PDF already has digital signatures and has been edited. Reopen its unmodified original before adding another digital signature.")
+        raise SignatureError(_('sign_pdf_already_has_digital_signatures'))
     if source_path and Path(source_path).is_file() and not modified:
         return Path(source_path).read_bytes()
     if signed:
-        raise SignatureError("The original signed PDF file is required to preserve its signatures.")
+        raise SignatureError(_('sign_original_signed_pdf_file_required'))
     return doc.tobytes(garbage=0, deflate=True, encryption=fitz.PDF_ENCRYPT_KEEP)
 
 
@@ -99,25 +101,25 @@ def sign_pdf_copy(pdf_bytes, output_path, certificate_path, password="", *,
         from pyhanko.pdf_utils.crypt import AuthStatus
         from pyhanko.sign import fields, signers
     except ImportError as error:
-        raise SignatureError("Certificate signing requires pyHanko. Install the app dependencies with: pip install -e .") from error
+        raise SignatureError(_('sign_certificate_signing_requires_pyhanko_install')) from error
     destination = Path(output_path)
     for input_path in (source_path, certificate_path):
         if input_path and os.path.realpath(input_path) == os.path.realpath(destination):
-            raise SignatureError("Choose a separate PDF file for the signed copy.")
+            raise SignatureError(_('sign_choose_separate_pdf_file_signed'))
     signer = signers.SimpleSigner.load_pkcs12(str(certificate_path),
                                             passphrase=password.encode("utf-8") or None)
     if signer is None:
-        raise SignatureError("Could not unlock the certificate. Check the .p12/.pfx file and its password.")
+        raise SignatureError(_('sign_could_not_unlock_certificate_check'))
     stream = io.BytesIO(pdf_bytes)
     reader = PdfFileReader(stream, strict=False)
     try:
         encrypted = reader.encrypted
     except Exception as error:
-        raise SignatureError("The signing library cannot read this PDF's encryption settings. Use an unencrypted copy for signing.") from error
+        raise SignatureError(_('sign_signing_library_cannot_read_pdfs')) from error
     if encrypted:
         result = reader.decrypt(pdf_password)
         if result.status == AuthStatus.FAILED:
-            raise SignatureError("The PDF password is incorrect.")
+            raise SignatureError(_('sign_pdf_password_incorrect'))
     writer = IncrementalPdfFileWriter(stream, prev=reader, strict=False)
     if encrypted:
         writer.encrypt(pdf_password)
@@ -125,7 +127,7 @@ def sign_pdf_copy(pdf_bytes, output_path, certificate_path, password="", *,
     use_existing = field_name is not None
     if use_existing:
         if field_name not in existing or existing[field_name] is not None:
-            raise SignatureError("Choose an unsigned signature field.")
+            raise SignatureError(_('sign_choose_unsigned_signature_field'))
     else:
         number = 1
         while f"pdfLXSignature{number}" in existing:
@@ -136,7 +138,7 @@ def sign_pdf_copy(pdf_bytes, output_path, certificate_path, password="", *,
     output = io.BytesIO()
     new_field=None
     if placement is not None:
-        if use_existing:raise SignatureError('Choose either an existing field or a new placement.')
+        if use_existing:raise SignatureError(_('sign_choose_either_existing_field_new'))
         from .certificate_appearance import pdf_box
         new_field=fields.SigFieldSpec(field_name,on_page=placement['page'],
                                      box=pdf_box(pdf_bytes,placement,pdf_password))

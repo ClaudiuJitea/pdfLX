@@ -249,7 +249,7 @@ class ActionsMixin:
         can_go_prev = has_pages and self.current_page_index > 0
         can_go_next = has_pages and self.current_page_index < page_count - 1
 
-        self.save_button.set_sensitive(has_doc and self.document_modified)
+        self.save_button.set_sensitive(has_doc and self.document_modified and not self._active_session.saving)
         if self.lookup_action("save"):
             self.lookup_action("save").set_enabled(has_doc and self.document_modified)
         self.lookup_action("save_as").set_enabled(has_doc)

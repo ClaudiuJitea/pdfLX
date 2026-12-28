@@ -2,12 +2,13 @@
 from datetime import datetime
 from html import escape
 import pymupdf as fitz
+from .i18n import _
 
 TEMPLATES=('Modern','Minimal','Formal')
 
 
-def template_pdf(name='Certificate holder', reason='', template='Modern', date=None, rotation=0):
-    if template not in TEMPLATES:raise ValueError('Unknown signature template.')
+def template_pdf(name=_('sign_certificate_holder'), reason='', template='Modern', date=None, rotation=0):
+    if template not in TEMPLATES:raise ValueError(_('sign_unknown_signature_template'))
     date=date or datetime.now().astimezone().strftime('%Y-%m-%d %H:%M %Z')
     with fitz.open() as doc:
         page=doc.new_page(width=360,height=112)
@@ -54,14 +55,14 @@ def template_png(**options):
 def pdf_box(pdf_bytes,placement,password=''):
     """Convert canvas (unrotated, crop-relative) bounds to native PDF bounds."""
     with fitz.open(stream=pdf_bytes,filetype='pdf') as doc:
-        if doc.needs_pass and not doc.authenticate(password):raise ValueError('The PDF password is incorrect.')
+        if doc.needs_pass and not doc.authenticate(password):raise ValueError(_('sign_pdf_password_incorrect'))
         number=placement['page']
-        if not isinstance(number,int) or not 0<=number<doc.page_count:raise ValueError('Invalid signature page.')
+        if not isinstance(number,int) or not 0<=number<doc.page_count:raise ValueError(_('sign_invalid_signature_page'))
         page=doc[number]
         rotation=page.rotation
         page.set_rotation(0)
         rect=fitz.Rect(placement['rect'])
-        if rect.is_empty or rect.is_infinite or not rect in page.rect:raise ValueError('Place the signature inside the page.')
+        if rect.is_empty or rect.is_infinite or not rect in page.rect:raise ValueError(_('sign_place_signature_inside_page'))
         width,height=(rect.height,rect.width) if rotation%180 else (rect.width,rect.height)
-        if width<80 or height<24:raise ValueError('The signature area is too small. Draw a larger rectangle.')
+        if width<80 or height<24:raise ValueError(_('sign_signature_area_too_small_draw'))
         return tuple(rect*~page.transformation_matrix)

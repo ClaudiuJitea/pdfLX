@@ -3,6 +3,7 @@ import re
 import uuid
 import pymupdf as fitz
 from .document_features import list_form_fields
+from .i18n import _
 
 
 def _offset(doc,page_number,rect):
@@ -49,7 +50,7 @@ def duplicate_form_field(doc,page_number,xref):
     from .form_tree import ensure_form_fields,update_form_roots
     fields=list_form_fields(doc)
     source=next((f for f in fields if f['page']==page_number and f['xref']==xref),None)
-    if not source:raise ValueError('Select a form field to duplicate.')
+    if not source:raise ValueError(_('form_select_form_field_duplicate'))
     if source.get('signed'):raise ValueError('A signed certificate field cannot be duplicated.')
     ensure_form_fields(doc)
     names={f['name'] for f in fields};name=source['name']+' copy';number=2

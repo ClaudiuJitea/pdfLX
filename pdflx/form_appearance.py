@@ -9,6 +9,7 @@
 import re
 
 import pymupdf as fitz
+from .i18n import _
 
 HIGHLIGHT = (0.6, 0.75, 0.88)
 _STRING = re.compile(r'\((?:\\.|[^\\)])*\)|<[0-9A-Fa-f\s]*>')
@@ -97,7 +98,7 @@ def write_values(doc, xref, values):
     exports = [export for export, _label in pairs]
     unknown = [value for value in values if value not in exports]
     if unknown:
-        raise ValueError(f'Choose listed values only (not {", ".join(unknown)}).')
+        raise ValueError(_('form_choose_listed_values_only', ', '.join(unknown)))
     ordered = [export for export in exports if export in values]
     holder = _field_holder(doc, xref, 'V')
     if ordered:

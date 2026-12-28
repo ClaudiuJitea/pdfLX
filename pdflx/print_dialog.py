@@ -298,8 +298,7 @@ class PrintDialog(SheetDialog):
         self._remember()
         window = self.window
         self.force_close()
-        ok, message = printing.run_print(window, self.doc, job)
-        _report(window, ok, message)
+        printing.run_print(window, self.doc, job, lambda ok, message: _report(window, ok, message))
 
     def _system_dialog(self, *_args):
         window, doc = self.window, self.doc

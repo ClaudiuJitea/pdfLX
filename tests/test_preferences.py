@@ -10,7 +10,9 @@ from unittest.mock import patch
 
 import pymupdf as fitz
 
-from pdflx import i18n, paths, pdf_handler, session_memory
+from gi.repository import GLib
+
+from pdflx import i18n, paths, pdf_handler, save_worker, session_memory
 
 
 class TemporaryHome(unittest.TestCase):
@@ -111,8 +113,23 @@ class ThumbnailTests(TemporaryHome):
         session_memory.prune_thumbnails()
         self.assertEqual(len(list(folder.iterdir())), session_memory.MAX_THUMBNAILS)
         self.assertFalse((folder / '0.png').exists())
+        recent = session_memory.thumbnail_path('/a.pdf')
+        recent.write_bytes(b'')
+        os.utime(recent, (0, 0))
+        with patch.object(session_memory, 'get_setting', return_value=['/a.pdf']):
+            session_memory.prune_thumbnails()
+        self.assertTrue(recent.exists(), 'recent files keep their preview')
         session_memory.forget_thumbnails()
         self.assertEqual(list(folder.iterdir()), [])
+
+
+class LauncherTests(unittest.TestCase):
+    def test_only_the_old_pdflx_pin_is_renamed(self):
+        from pdflx.desktop import renamed_pins
+        self.assertEqual(renamed_pins(['a.desktop', 'pdflx.desktop', 'b.desktop']),
+                         ['a.desktop', 'org.pdflx.Editor.desktop', 'b.desktop'])
+        self.assertEqual(renamed_pins(['pdflx.desktop', 'org.pdflx.Editor.desktop']), ['org.pdflx.Editor.desktop'])
+        self.assertIsNone(renamed_pins(['a.desktop']))
 
 
 class RecoveryTests(TemporaryHome):
@@ -172,6 +189,72 @@ class SavingTests(TemporaryHome):
             self.assertFalse(saved.is_repaired)
             for number, word in enumerate(('ONE', 'TWO', 'THREE')):
                 self.assertIn(word, saved[number].get_text())
+
+    def test_appending_covers_every_kind_of_change(self):
+        """Repeated appends must give the same document as the one being edited."""
+        path = str(self.make_pdf('a.pdf', 4))
+        with fitz.open(path) as doc:
+            doc.set_toc([[1, 'Start', 1]])
+            doc.save(self.home / 'protected.pdf', encryption=fitz.PDF_ENCRYPT_AES_256, user_pw='u', owner_pw='o')
+        pixmap = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 30, 30))
+        pixmap.clear_with(90)
+
+        def field(doc):
+            widget = fitz.Widget()
+            widget.field_name, widget.field_type = 'name', fitz.PDF_WIDGET_TYPE_TEXT
+            widget.rect, widget.field_value = fitz.Rect(300, 300, 400, 320), 'Ada'
+            doc[0].add_widget(widget)
+        steps = [lambda doc: doc[0].insert_image((300, 100, 400, 200), stream=pixmap.tobytes('jpeg')),
+                 lambda doc: doc[1].add_highlight_annot((70, 80, 200, 95)), field,
+                 lambda doc: doc.set_toc([[1, 'Other', 2]]), lambda doc: doc.delete_page(2),
+                 lambda doc: doc.set_metadata({'title': 'New title'}), lambda doc: doc[0].set_rotation(90)]
+
+        def content(doc):
+            return ([(p.get_text(), p.rotation, bytes(p.get_pixmap(dpi=40).samples), len(list(p.annots())),
+                      [w.field_value for w in p.widgets()]) for p in doc], doc.get_toc(), doc.metadata['title'])
+        for source, password in ((path, ''), (str(self.home / 'protected.pdf'), 'o')):
+            doc, error = pdf_handler.load_pdf_document(source, password) if password \
+                else pdf_handler.load_pdf_document(source)
+            self.assertIsNone(error)
+            for step in steps:
+                revision = Path(source).read_bytes()
+                step(doc)
+                self.assertEqual(pdf_handler.save_document(doc, source, incremental=True), (True, None))
+                self.assertTrue(Path(source).read_bytes().startswith(revision))
+                with fitz.open(source) as saved:
+                    self.assertFalse(saved.is_repaired)
+                    if password:
+                        saved.authenticate(password)
+                    self.assertEqual(content(saved), content(doc))
+
+    def test_large_documents_are_written_by_another_process(self):
+        path = str(self.make_pdf('large.pdf', 3))
+        doc, _error = pdf_handler.load_pdf_document(path)
+        doc[0].insert_text((72, 200), 'EDITED')
+        ticks = []
+        with patch.object(save_worker, 'LARGE_BYTES', 0), \
+                patch.object(save_worker, 'write_compact', side_effect=AssertionError('written in this process')):
+            GLib.timeout_add(5, lambda: ticks.append(1) or len(ticks) < 1000)
+            self.assertEqual(pdf_handler.save_document(doc, path, on_background=lambda: None), (True, None))
+        self.assertGreater(len(ticks), 2, 'the main loop runs meanwhile')
+        with fitz.open(path) as saved:
+            self.assertIn('EDITED', saved[0].get_text())
+
+    def test_a_save_process_that_fails_or_cannot_start(self):
+        path = str(self.make_pdf('large.pdf'))
+        doc, _error = pdf_handler.load_pdf_document(path)
+        doc[0].insert_text((72, 200), 'EDITED')
+        before = Path(path).read_bytes()
+        with patch.object(save_worker, 'LARGE_BYTES', 0):
+            with patch.object(save_worker, '_run_worker', return_value='No space left on device'):
+                self.assertEqual(pdf_handler.save_document(doc, path, on_background=lambda: None),
+                                 (False, 'No space left on device'))
+            self.assertEqual(Path(path).read_bytes(), before)
+            with patch.object(save_worker.sys, 'executable', '/nonexistent'), \
+                    self.assertLogs('pdflx.save_worker', 'WARNING'):
+                self.assertEqual(pdf_handler.save_document(doc, path, on_background=lambda: None), (True, None))
+        with fitz.open(path) as saved:
+            self.assertIn('EDITED', saved[0].get_text())
 
     def test_open_errors_name_the_problem(self):
         missing = str(self.home / 'gone.pdf')

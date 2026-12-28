@@ -237,23 +237,32 @@ def search_results():
 
 
 
-def run(callback):
+def run(index):
     try:
-        callback()
+        steps[index][1]()
     except Exception as error:
         import traceback
         traceback.print_exc()
         errors.append(error)
         loop.quit()
+    else:
+        schedule(index + 1)
     return False
+
+
+def schedule(index):
+    """Give each step its time after the previous one, however slow the computer is."""
+    if index == len(steps):
+        GLib.timeout_add(900, lambda: (w.destroy(), loop.quit(), False)[2])
+        return
+    before = steps[index - 1][0] if index else 0
+    GLib.timeout_add(steps[index][0] - before, run, index)
 
 
 steps = ((300, load), (1500, menus), (1700, every_dialog), (2200, reverse_and_undo), (2500, headers),
          (2900, labels_and_layout), (3400, new_tab), (4200, check_tab), (4500, search_and_modes),
          (5600, search_results), (5900, viewer_features), (6600, leave_presentation), (7000, node_editing))
-for delay, callback in steps:
-    GLib.timeout_add(delay, run, callback)
-GLib.timeout_add(7900, lambda: (w.destroy(), loop.quit(), False)[2])
+schedule(0)
 loop.run()
 directory.cleanup()
 if errors:

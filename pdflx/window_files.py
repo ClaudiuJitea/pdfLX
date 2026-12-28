@@ -41,6 +41,32 @@ class FilesMixin:
         recents = get_setting("recent_opened_files", [])
         return [p for p in recents if isinstance(p, str) and p] if isinstance(recents, list) else []
 
+    def _store_open_tabs(self):
+        """Remember the open files for the next start; protected ones would ask for a password."""
+        if not self.remembers_tabs:
+            return
+        files = [s.pdf_path for s in self.sessions if s.doc is not None and s.pdf_path and not s.doc.needs_pass]
+        active = self._active_session.pdf_path if self._active_session else None
+        set_setting('open_tabs', {'files': files, 'active': active if active in files else None})
+
+    def _open_tabs_changed(self):
+        if not self._closing:
+            self._store_open_tabs()
+
+    def restore_tabs(self):
+        """Reopen the files of the last session, skipping those that are gone."""
+        stored = get_setting('open_tabs', {})
+        files = stored.get('files') if isinstance(stored, dict) else None
+        files = [p for p in files if isinstance(p, str) and os.path.isfile(p)] if isinstance(files, list) else []
+        # Written again as each file opens, so one that crashes the reader is not retried forever.
+        set_setting('open_tabs', {})
+        if not files:
+            return
+        self.open_paths(files)
+        active = self.get_session_by_path(stored.get('active')) if stored.get('active') in files else None
+        if active is not None:
+            self.set_active_session(active)
+
     def forget_recent_file(self, filepath):
         path = os.path.abspath(filepath)
         set_setting("recent_opened_files", [p for p in self.recent_files() if os.path.abspath(p) != path])
@@ -177,6 +203,7 @@ class FilesMixin:
         self._update_tab_title(sess)
         session_memory.store_thumbnail(doc, filepath)
         self._record_recent_file(filepath)
+        self._open_tabs_changed()
 
         if sess.is_repaired_file:
             from .dialogs import toast
@@ -266,14 +293,20 @@ class FilesMixin:
         self._update_ui_state()
 
     def save_document(self, save_path, incremental=False):
-        """Save the active document; True only when it was written to ``save_path``."""
-        if not self.doc or self.is_saving:
-            return False
+        """Save the active document; True only when it was written to ``save_path``.
+
+        Large documents are written in the background: the window stays usable, and
+        changes made meanwhile keep the document marked as modified.
+        """
         session = self._active_session
+        doc = self.doc
+        if not doc or session.saving:
+            return False
         if hasattr(self,'form_tools') and not self.form_tools.save_values():
             return False
+        target = os.path.realpath(save_path)
         other = self.get_session_by_path(save_path)
-        if other is not None and other is not session:
+        if (other is not None and other is not session) or any(s.saving == target for s in self.sessions):
             show_error_dialog(self, _("save_open_elsewhere"), _("save_failed_title"))
             return False
         if not self._confirm_changed_on_disk(session, save_path):
@@ -284,33 +317,55 @@ class FilesMixin:
             if choice is None:
                 return False
             incremental = choice == 'incremental'
-        self.is_saving = True
+        name = os.path.basename(save_path)
+        session.saving = target
         try:
-            self.status_label.set_text(_("saving").format(os.path.basename(save_path)))
+            self.status_label.set_text(_("saving").format(name))
             if self.inline_editor_widget is not None:
                 self._apply_and_hide_editor(force_apply=True)
-            success, error_msg = pdf_handler.save_document(self.doc, save_path, incremental=incremental)
+            self.save_button.set_sensitive(False)
+            edits = session.edits
+            waited = []
+            success, error_msg = pdf_handler.save_document(doc, save_path, incremental=incremental,
+                                                           on_background=lambda: waited.append(True))
         finally:
-            self.is_saving = False
+            session.saving = ""
+            after_save, session.after_save = session.after_save, None
 
-        if success:
-            if hasattr(self, 'recovery'):
-                self.recovery.discard(session)
-            session_memory.store_thumbnail(self.doc, save_path)
-            session.pdf_path = save_path
-            session.original_file_path = save_path
-            session.disk_stamp = paths.file_stamp(save_path)
-            self.document_modified = False
-            self._update_tab_title(session)
-            self._record_recent_file(save_path)
-            self._load_page(self.current_page_index, preserve_scroll=True)
-            self.status_label.set_text(_("saved").format(os.path.basename(save_path)))
-        else:
-            self.status_label.set_text(_("save_failed"))
-            self._report_save_failure(save_path, error_msg)
-
+        if session in self.sessions and session.doc is doc:
+            if success:
+                self._document_saved(session, save_path, unchanged=session.edits == edits, reload=not waited)
+            self.status_label.set_text(_("saved").format(name) if success else _("save_failed"))
+        if not success:
+            self._report_save_failure(session, save_path, error_msg)
+        elif after_save:
+            GLib.idle_add(lambda: after_save() and False)
         self._update_ui_state()
         return bool(success)
+
+    def _document_saved(self, session, save_path, unchanged, reload):
+        """Update the state of a written document; ``reload`` is off when the user may be mid-action."""
+        session_memory.store_thumbnail(session.doc, save_path)
+        session.pdf_path = save_path
+        session.original_file_path = save_path
+        session.disk_stamp = paths.file_stamp(save_path)
+        active = session is self._active_session
+        if unchanged:
+            if hasattr(self, 'recovery'):
+                self.recovery.discard(session)
+            session.is_modified = False
+            if active:
+                self.document_modified = False
+                if reload:
+                    self._load_page(self.current_page_index, preserve_scroll=True)
+        self._update_tab_title(session)
+        self._record_recent_file(save_path)
+        self._open_tabs_changed()
+
+    def _close_after_save(self, session, close):
+        """Repeat a request to close once the file being written is complete."""
+        session.after_save = close
+        self.status_label.set_text(_("closing_after_save"))
 
     def _confirm_changed_on_disk(self, session, save_path):
         """Ask before replacing changes another program made to the open file."""
@@ -324,12 +379,17 @@ class FilesMixin:
                    [('cancel', _("btn_cancel"), None), ('replace', _("changed_on_disk_overwrite"), 'destructive')],
                    default='cancel') == 'replace'
 
-    def _report_save_failure(self, save_path, error):
+    def _report_save_failure(self, session, save_path, error):
         from .dialogs import alert
+
+        def answered(response):
+            if response == 'elsewhere' and session in self.sessions:
+                self.set_active_session(session)
+                self.on_save_as(None, None)
         alert(self, _("save_failed_title"), _("save_failed_body", os.path.basename(save_path), error),
               [('close', _("btn_close"), None), ('elsewhere', _("save_failed_elsewhere"), 'suggested')],
               default='elsewhere', close='close',
-              callback=lambda response: response == 'elsewhere' and self.on_save_as(None, None))
+              callback=answered)
 
     def _may_discard(self, session, saved=None):
         """Ask about unsaved changes. True when the document can be closed right away.
@@ -343,7 +403,8 @@ class FilesMixin:
         response = show_save_changes_dialog(self, session.title)
         if response == Gtk.ResponseType.ACCEPT:
             if session.pdf_path:
-                return self.save_document(session.pdf_path)
+                # Changes made while a large file was being written still need an answer.
+                return self.save_document(session.pdf_path) and not session.is_modified
             self.on_save_as(None, None, on_saved=saved)
             return False
         return response == Gtk.ResponseType.REJECT

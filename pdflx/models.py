@@ -490,11 +490,16 @@ class DocumentSession:
     loading: bool = False
     # Identity of the file on disk when it was opened or last saved (paths.file_stamp).
     disk_stamp: Any = None
+    # Real path of the file being written, and what to do once it was: closing waits for it.
+    saving: str = ""
+    after_save: Any = None
     scroll_mode: str = "page"
     view_mode: bool = True
 
     # Modification & Undo
     is_modified: bool = False
+    # Counts changes, to notice edits made while the document was being saved.
+    edits: int = 0
     allow_incremental_save: bool = True
     is_repaired_file: bool = False
     can_edit: bool = True

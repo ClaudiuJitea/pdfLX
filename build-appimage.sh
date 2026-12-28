@@ -60,7 +60,7 @@ EOF
 chmod +x AppDir/usr/bin/pdflx
 
 mkdir -p AppDir/usr/share/applications
-cp pdflx.desktop AppDir/usr/share/applications/
+cp org.pdflx.Editor.desktop AppDir/usr/share/applications/
 
 mkdir -p AppDir/usr/share/metainfo
 cp org.pdflx.Editor.metainfo.xml AppDir/usr/share/metainfo/
@@ -92,13 +92,13 @@ if [ -z "$ADWAITA_SO" ]; then
 fi
 
 echo "--- Running linuxdeploy ---"
-build_tmp/linuxdeploy --appdir AppDir --plugin gtk --desktop-file=pdflx.desktop --icon-file=pdflx/img/pdflx.png -l "$ADWAITA_SO"
+build_tmp/linuxdeploy --appdir AppDir --plugin gtk --desktop-file=org.pdflx.Editor.desktop --icon-file=pdflx/img/pdflx.png -l "$ADWAITA_SO"
 
 cp AppDir/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders/*.so AppDir/usr/lib/gdk-pixbuf-2.0/2.10.0/ 2>/dev/null || true
 cp AppDir/usr/lib/librsvg-2.so* AppDir/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders/ 2>/dev/null || true
 
 echo "--- Generating AppImage ---"
-build_tmp/linuxdeploy --appdir AppDir --output appimage --desktop-file=pdflx.desktop --icon-file=pdflx/img/pdflx.png
+build_tmp/linuxdeploy --appdir AppDir --output appimage --desktop-file=org.pdflx.Editor.desktop --icon-file=pdflx/img/pdflx.png
 
 # One AppImage per architecture; the .deb is built separately by build-deb.sh.
 GENERATED_APPIMAGE="$(ls pdfLX*${LINUXDEPLOY_ARCH}.AppImage 2>/dev/null || ls *.AppImage 2>/dev/null | head -n 1)"

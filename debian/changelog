@@ -1,3 +1,13 @@
+pdflx (0.6.0) noble; urgency=medium
+
+  * Keep unsaved work safe when a save fails or the window is closed.
+  * Save large documents in the background.
+  * Add Preferences and reopen the last documents at startup.
+  * Send print jobs directly to the chosen printer.
+  * Rename the launcher to org.pdflx.Editor.desktop; the old name still works.
+
+ -- pdfLX contributors <pdflx@localhost>  Mon, 28 Dec 2026 10:00:00 +0200
+
 pdflx (0.5.0) noble; urgency=medium
 
   * Select several objects in Edit mode with Shift/Ctrl+click or a selection box.

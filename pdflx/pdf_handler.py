@@ -25,6 +25,7 @@ from gi.repository import GdkPixbuf, Gdk, Pango, PangoCairo
 from .models import EditableText, FLAG_BOLD, FLAG_ITALIC, EditableImage, EditableShape, EditableStroke
 from .utils import find_specific_font_variant, get_default_unicode_font_path
 from .i18n import _
+from . import append_save, save_worker
 from .paths import file_stamp, replace_file
 import logging
 logger = logging.getLogger(__name__)
@@ -778,13 +779,16 @@ def can_save_incrementally(doc, save_path):
         return False
 
 
-def save_document(doc, save_path, incremental=False):
+def save_document(doc, save_path, incremental=False, on_background=None):
     """Save a document.
 
     The default writes a compacted full copy and atomically replaces the target.
     ``incremental=True`` appends only the changes to the original file instead,
     which keeps earlier revisions (and their digital signatures) byte-for-byte
     intact; it requires saving back to the file the document was opened from.
+    With ``on_background``, a large document is written while the main loop keeps
+    running, after calling it once: the document may have changed, or been closed,
+    when this returns.
     """
     if not doc:
         return False, _("err_no_doc_to_save")
@@ -798,27 +802,25 @@ def save_document(doc, save_path, incremental=False):
         if incremental:
             if not can_save_incrementally(doc, save_path):
                 return False, _("err_incremental_unavailable")
-            try:
-                # MuPDF keeps appending at the size the file had when it was opened. A second
-                # save would overwrite the first one and lose its changes.
-                fitz._as_pdf_document(doc).m_internal.file_size = os.path.getsize(save_path)
-            except AttributeError:
-                if getattr(doc, 'editor_appended', False):
-                    return False, _("err_incremental_unavailable")
-            doc.save(save_path, incremental=True, encryption=fitz.PDF_ENCRYPT_KEEP)
-            doc.editor_appended = True
+            if getattr(doc, 'editor_appended', False):
+                append_save.append_revision(doc, save_path, getattr(doc, 'editor_password', ''))
+            else:
+                doc.save(save_path, incremental=True, encryption=fitz.PDF_ENCRYPT_KEEP)
+                doc.editor_appended = True
             doc.editor_source_stamp = file_stamp(save_path)
             return True, None
         # Compact a separate document: garbage collection renumbers xrefs and
         # would invalidate the live editor's undo snapshots.
         payload = doc.tobytes(garbage=0,encryption=fitz.PDF_ENCRYPT_KEEP)
-        with fitz.open(stream=payload,filetype='pdf') as output:
-            if output.needs_pass and not output.authenticate(getattr(doc,'editor_password','')):
-                raise ValueError('Could not authenticate the encrypted save copy.')
-            output.save(temp_path,garbage=4,deflate=True,encryption=fitz.PDF_ENCRYPT_KEEP)
+        password = getattr(doc, 'editor_password', '')
+        if on_background and save_worker.is_large(doc, payload):
+            on_background()
+            save_worker.write_in_background(payload, temp_path, password)
+        else:
+            save_worker.write_compact(payload, temp_path, password)
 
         replace_file(temp_path, target)
-        if doc.name and os.path.realpath(doc.name) == target and not hasattr(doc, 'editor_source_stamp'):
+        if not doc.is_closed and doc.name and os.path.realpath(doc.name) == target and not hasattr(doc, 'editor_source_stamp'):
             doc.editor_source_stamp = None  # the file was rewritten: nothing can be appended to it
         return True, None
 

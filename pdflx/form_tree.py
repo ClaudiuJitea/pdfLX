@@ -1,6 +1,7 @@
 """Validate and maintain the document's AcroForm field array."""
 import re
 import pymupdf as fitz
+from .i18n import _
 
 _REF=re.compile(r'(\d+)\s+0\s+R')
 
@@ -43,11 +44,11 @@ def ensure_form_fields(doc):
                 candidate=int(parent.split()[0])
                 if not 0<candidate<doc.xref_length():break
                 root=candidate
-            else:raise ValueError('The form field hierarchy contains a cycle.')
+            else:raise ValueError(_('form_form_field_hierarchy_contains_cycle'))
             roots.append(root)
     roots=list(dict.fromkeys(roots))
     doc.xref_set_key(doc.pdf_catalog(),'AcroForm/Fields','['+' '.join(f'{ref} 0 R' for ref in roots)+']')
-    if _array(doc)[1] is None:raise ValueError('Could not repair the PDF form field list.')
+    if _array(doc)[1] is None:raise ValueError(_('form_could_not_repair_pdf_form'))
     doc._reset_page_refs()
     return True
 
@@ -61,7 +62,7 @@ def update_form_roots(doc,add=(),remove=()):
     value=array.rstrip()[:-1]+' '+' '.join(f'{ref} 0 R' for ref in add)+']'
     if holder is not None:doc.update_object(holder,value)
     else:doc.xref_set_key(doc.pdf_catalog(),'AcroForm/Fields',value)
-    if _array(doc)[1] is None:raise ValueError('The PDF form field list must be an array.')
+    if _array(doc)[1] is None:raise ValueError(_('form_pdf_form_field_list_must'))
 
 
 def add_widget(page,widget):

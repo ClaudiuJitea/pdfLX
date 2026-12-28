@@ -78,7 +78,7 @@ Download `pdflx_<version>_all.deb` from the
 [latest release](https://github.com/ClaudiuJitea/pdfLX/releases/latest) and install it:
 
 ```sh
-sudo apt install ./pdflx_0.5.0_all.deb
+sudo apt install ./pdflx_0.6.0_all.deb
 ```
 
 This installs the **pdfLX** launcher and the `pdflx-cli` command. Requirements: Ubuntu
@@ -173,7 +173,9 @@ display. `tests/run-headless.sh` runs them off-screen. The code is organised as:
 
 ```
 pdflx/
-├── window.py            Main window, canvas, and tools
+├── window.py            Main window; its parts are in window_*.py (tabs, files, canvas, tools, …)
+├── append_save.py       Saving by appending changes to the file
+├── save_worker.py       Saving large documents in a separate process
 ├── navigation.py        Zoom, page navigation, and reading keys
 ├── preferences.py       Preferences dialog
 ├── theme.py             Light and dark palettes

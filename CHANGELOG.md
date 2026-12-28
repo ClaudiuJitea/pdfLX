@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 — 2026-12-28
 
 Fixes that protect your work:
 
@@ -10,10 +10,16 @@ Fixes that protect your work:
 - Saving keeps file permissions and symbolic links, and warns if another program changed the file.
 - Recovery copies that can't be opened are kept instead of deleted.
 - The page list no longer jumps back to the first page while a long document loads.
+- Printing hands the job straight to the printer you picked. GTK's own route could wait for the
+  printer forever, and it ignored the Two-sided choice.
+- Previews in the recent list are no longer lost when the preview cache is trimmed.
 - pdfLX runs on Python 3.11 again.
 
 New:
 
+- Large documents are saved in the background, so you can keep working. Changes made during the save
+  stay marked as unsaved.
+- The documents you had open come back at the next start. Turn this off in Preferences.
 - Preferences (Ctrl+,): theme, opening zoom and layout, continue where you left off, start in Edit
   mode, recovery interval, and clearing the recent files.
 - Go to page (Ctrl+G), Fit Page and Fit Width, a zoom menu, and Page Up/Down, Space, Home, and End.
@@ -21,6 +27,11 @@ New:
 - A recent files menu, Show in Folder, and `pdflx --page N`, `--new`, and `--version`.
 - The window remembers its size. Settings follow the XDG base directory variables.
 - A calmer, neutral light and dark palette, and a layout that fits windows down to 640 pixels wide.
+
+Changed:
+
+- The launcher file is now `org.pdflx.Editor.desktop`, so the desktop recognises the window. A pdfLX
+  icon pinned to the GNOME dash is updated, and file associations keep working.
 
 ## 0.5.0 — 2026-12-06
 

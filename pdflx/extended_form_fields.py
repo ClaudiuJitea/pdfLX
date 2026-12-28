@@ -3,6 +3,7 @@ import re
 import uuid
 import pymupdf as fitz
 from .form_tree import add_widget
+from .i18n import _
 
 
 def create_radio_group(doc,page_number,name,rect,choices,required=False,options=None,value=None):
@@ -11,11 +12,11 @@ def create_radio_group(doc,page_number,name,rect,choices,required=False,options=
     from .form_properties import normalize_choices,choice_options,apply_options
     pairs=choice_options(normalize_choices(choices))
     if value not in (None,'') and value not in [export for export,label in pairs]:
-        raise ValueError('Choose a listed initial value.')
+        raise ValueError(_('form_choose_listed_initial_value'))
     rect=fitz.Rect(rect)
     row_height=rect.height/len(pairs)
     if row_height<16 or rect.width<50:
-        raise ValueError('Draw a larger area: allow at least 16 pt per radio option and 50 pt width.')
+        raise ValueError(_('form_draw_larger_area_allow_least'))
     page=doc[page_number]
     refs=[]
     states=[]

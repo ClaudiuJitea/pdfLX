@@ -11,7 +11,7 @@ gi.require_version('Adw', '1')
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 import pymupdf as fitz
 
-from pdflx import i18n, session_memory, window_files
+from pdflx import i18n, save_worker, session_memory, window_files
 from pdflx.window import PdfEditorWindow
 
 app = Adw.Application(application_id='org.pdflx.TestSession', flags=Gio.ApplicationFlags.NON_UNIQUE)
@@ -89,6 +89,16 @@ def drawn(window):
     page = window.doc[window.current_page_index].rect
     adjustment = window.pdf_scroll.get_vadjustment()
     until(lambda: adjustment.get_page_size() > 0 and adjustment.get_upper() >= int(page.height * window.zoom_level) - 1)
+
+
+def dismiss(window):
+    """Close the message on screen. libadwaita 1.5 ignores this while the message is still opening."""
+    def gone():
+        dialog = window.get_visible_dialog()
+        if dialog is not None:
+            dialog.force_close()
+        return window.get_visible_dialog() is None
+    until(gone)
 
 
 def close_all(window):
@@ -190,7 +200,70 @@ def warns_when_the_file_changed_on_disk():
     elsewhere = make('elsewhere.pdf')
     open_files(window, elsewhere)
     assert window.save_document(path) is False, 'a file open in another tab is not replaced'
-    window.get_visible_dialog().force_close()
+    assert window.get_visible_dialog() is not None
+    dismiss(window)
+    close_all(window)
+
+
+def large_files_are_saved_in_the_background():
+    window, path = new_window(), make('big.pdf')
+    open_files(window, path)
+    session = window._active_session
+    modify(window, session)
+    with patch.object(save_worker, 'LARGE_BYTES', 0):
+        def meanwhile():
+            assert session.saving and not window.save_button.get_sensitive()
+            assert window.save_document(path) is False, 'one save at a time'
+            session.doc[1].insert_text((72, 300), 'LATER')
+            window.document_modified = True
+            return False
+        GLib.timeout_add(10, meanwhile)
+        assert window.save_document(path) is True
+        assert 'EDITED' in text_of(path) and 'LATER' not in text_of(path, 1)
+        assert session.is_modified and window.save_button.get_sensitive(), 'later changes are still unsaved'
+        assert window.save_document(path) is True and not session.is_modified
+        assert 'LATER' in text_of(path, 1)
+
+        other = make('other.pdf')
+        open_files(window, other)
+        modify(window, session, 'IN ANOTHER TAB')
+        GLib.timeout_add(10, lambda: window.set_active_session(window.get_session_by_path(other)) and False)
+        assert window.save_document(path) is True
+        assert not session.is_modified and window.current_file_path == other
+
+        modify(window, session, 'LAST')
+        GLib.timeout_add(10, lambda: window.close() and False)
+        assert window.save_document(path) is True
+        until(lambda: window not in app.get_windows())
+    assert 'LAST' in text_of(path), 'closing waits until the file is complete'
+
+
+def tabs_are_reopened_at_the_next_start():
+    files = [make('tab1.pdf'), make('tab2.pdf'), make('tab3.pdf')]
+    protected = str(folder / 'protected.pdf')
+    with fitz.open(files[0]) as doc:
+        doc.save(protected, encryption=fitz.PDF_ENCRYPT_AES_256, user_pw='', owner_pw='o')
+    window = new_window()
+    window.remembers_tabs = True
+    open_files(window, *files)
+    window.set_active_session(window.get_session_by_path(files[1]))
+    close_all(window)
+    assert i18n.get_setting('open_tabs') == {'files': files, 'active': files[1]}
+    os.remove(files[2])
+    window = new_window()
+    window.remembers_tabs = True
+    window.restore_tabs()
+    until(lambda: all((s := window.get_session_by_path(f)) and s.doc for f in files[:2]))
+    assert [s.pdf_path for s in window.sessions if s.doc] == files[:2]
+    assert window.current_file_path == files[1] and window.get_visible_dialog() is None
+    window.close_session(window.get_session_by_path(files[1]))
+    spin()
+    assert i18n.get_setting('open_tabs')['files'] == files[:1]
+    close_all(window)
+    i18n.set_setting('open_tabs', ['damaged'])
+    window = new_window()
+    window.restore_tabs()
+    assert window.doc is None
     close_all(window)
 
 
@@ -202,8 +275,7 @@ def opening_several_files():
     window.open_paths(files + [str(broken)])
     until(lambda: len([s for s in window.sessions if s.doc]) == 3 and not any(s.loading for s in window.sessions))
     assert [s.pdf_path for s in window.sessions] == files
-    if window.get_visible_dialog():
-        window.get_visible_dialog().force_close()
+    dismiss(window)
     assert window.recent_menu.get_n_items() == 3
     # Closing a tab while its file is being read must not bring it back.
     late = make('late.pdf')
@@ -363,7 +435,8 @@ def preferences_and_recovery():
 failed = 0
 for step in (failed_save_keeps_the_document, cancel_forgets_earlier_answers,
              closing_continues_after_naming_a_new_document, start_screen_keeps_documents_open,
-             warns_when_the_file_changed_on_disk, opening_several_files, reading_position_and_navigation,
+             warns_when_the_file_changed_on_disk, large_files_are_saved_in_the_background,
+             tabs_are_reopened_at_the_next_start, opening_several_files, reading_position_and_navigation,
              clipboard_and_drops, preferences_and_recovery):
     try:
         step()

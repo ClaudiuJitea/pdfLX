@@ -192,6 +192,10 @@ class TabsMixin:
     def _on_tab_close_page(self, tab_view, page) -> bool:
         """Handle tab close request, prompting to save unsaved modifications."""
         session = self.get_session_by_tab_page(page)
+        if session and session.saving:
+            self._close_after_save(session, lambda: self.tab_view.close_page(page))
+            self.tab_view.close_page_finish(page, False)
+            return True
         if session and session.is_modified and session.doc is not None:
             if not self._may_discard(session, lambda: self.close_session(session)):
                 self.tab_view.close_page_finish(page, False)
@@ -298,6 +302,7 @@ class TabsMixin:
                         self.stack.set_visible_child_name("welcome")
                     if hasattr(self, 'tab_bar') and self.tab_bar:
                         self.tab_bar.set_visible(False)
+        self._open_tabs_changed()
 
     def get_session_by_id(self, session_id: str):
         """Retrieve session by UUID."""
@@ -394,6 +399,7 @@ class TabsMixin:
     def document_modified(self, val):
         if self._active_session:
             self._active_session.is_modified = val
+            self._active_session.edits += 1
             self._update_tab_title(self._active_session)
             if val and hasattr(self, 'get_title'):
                 title = self.get_title()

@@ -9,6 +9,9 @@ from .i18n import _, get_setting, set_setting
 
 logger = logging.getLogger(__name__)
 
+DESKTOP_ID = f'{constants.APP_ID}.desktop'
+OLD_DESKTOP_ID = 'pdflx.desktop'
+
 
 def is_real_app(window):
     """False for windows created by the tests, which must not touch the user's desktop."""
@@ -56,6 +59,28 @@ def add_to_desktop_recents(window, path):
         Gtk.RecentManager.get_default().add_item(Gio.File.new_for_path(path).get_uri())
 
 
+def renamed_pins(pinned):
+    """Pinned launchers with the name used until 0.5.0 replaced, or None when nothing changes."""
+    if OLD_DESKTOP_ID not in pinned:
+        return None
+    renamed = [DESKTOP_ID if name == OLD_DESKTOP_ID else name for name in pinned]
+    return list(dict.fromkeys(renamed))
+
+
+def update_pinned_launcher():
+    """Keep pdfLX pinned in the GNOME dash after its launcher was renamed; other pins are left alone."""
+    source = Gio.SettingsSchemaSource.get_default()
+    schema = source.lookup('org.gnome.shell', True) if source else None
+    installed = any(os.path.isfile(os.path.join(folder, 'applications', DESKTOP_ID))
+                    for folder in (GLib.get_user_data_dir(), *GLib.get_system_data_dirs()))
+    if schema is None or not schema.has_key('favorite-apps') or not installed:
+        return
+    settings = Gio.Settings.new_full(schema, None, None)
+    pins = renamed_pins(settings.get_strv('favorite-apps'))
+    if pins is not None:
+        settings.set_strv('favorite-apps', pins)
+
+
 class LogoutGuard:
     """Ask the session manager to warn before logging out with unsaved changes."""
 
@@ -69,7 +94,7 @@ class LogoutGuard:
         unsaved = any(s.doc is not None and s.is_modified for s in self.window.sessions)
         app = self.window.get_application()
         if unsaved and not self.cookie:
-            self.cookie = app.inhibit(self.window, Gtk.ApplicationInhibitFlags.LOGOUT, _('unsaved_title'))
+            self.cookie = app.inhibit(self.window, Gtk.ApplicationInhibitFlags.LOGOUT, _('logout_unsaved'))
         elif not unsaved and self.cookie:
             app.uninhibit(self.cookie)
             self.cookie = 0

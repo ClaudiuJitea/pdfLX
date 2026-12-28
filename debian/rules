@@ -31,7 +31,7 @@ override_dh_install:
 	chmod 755 $(BIN_DIR)/pdflx-cli
 
 	install -d $(PKGDDIR)/usr/share/applications
-	install -m 644 pdflx.desktop $(PKGDDIR)/usr/share/applications/
+	install -m 644 org.pdflx.Editor.desktop pdflx.desktop $(PKGDDIR)/usr/share/applications/
 
 	install -d $(PKGDDIR)/usr/share/metainfo
 	install -m 644 org.pdflx.Editor.metainfo.xml $(PKGDDIR)/usr/share/metainfo/

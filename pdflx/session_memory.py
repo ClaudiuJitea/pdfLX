@@ -85,9 +85,13 @@ def store_thumbnail(doc, path, width=96):
 
 
 def prune_thumbnails(limit=MAX_THUMBNAILS):
-    """Keep only the newest previews; the start screen never shows more than a few."""
+    """Keep the previews of the recent files and the newest of the others."""
+    recents = get_setting('recent_opened_files', [])
+    listed = {thumbnail_path(p) for p in recents if isinstance(p, str)} if isinstance(recents, list) else set()
     files = []
     for entry in _cache_dir().glob('*.png'):
+        if entry in listed:
+            continue
         try:
             files.append((entry.stat().st_mtime, entry))
         except OSError:

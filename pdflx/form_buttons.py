@@ -2,6 +2,7 @@
 import re
 
 import pymupdf as fitz
+from .i18n import _
 
 ACTIONS = ('reset', 'goto', 'submit', 'url', 'print', 'javascript')
 # SubmitForm /Flags (PDF 32000-1 table 237): ExportFormat=4 (HTML), XFDF=32, SubmitPDF=256.
@@ -54,37 +55,37 @@ def configure(doc,xref,options):
     if action=='reset':value='<< /S /ResetForm >>'
     elif action=='goto':
         number=options.get('button_page')
-        if not isinstance(number,int) or not 0<=number<doc.page_count:raise ValueError('Choose an existing destination page.')
+        if not isinstance(number,int) or not 0<=number<doc.page_count:raise ValueError(_('form_choose_existing_destination_page'))
         value=f'<< /S /GoTo /D [{doc.page_xref(number)} 0 R /Fit] >>'
     elif action=='url':
         url=str(options.get('button_url','')).strip()
-        if not url:raise ValueError('Enter the web address to open.')
+        if not url:raise ValueError(_('form_enter_web_address_open'))
         if '://' not in url and not url.startswith('mailto:'):url='https://'+url
         value=f'<< /S /URI /URI {fitz.get_pdf_str(url)} >>'
     elif action=='print':
         value='<< /S /Named /N /Print >>'
     elif action=='submit':
         url=str(options.get('button_url','')).strip()
-        if not re.match(r'^(https?://|mailto:)',url):raise ValueError('Enter an http(s):// or mailto: address to submit to.')
+        if not re.match(r'^(https?://|mailto:)',url):raise ValueError(_('form_enter_http_s_mailto_address'))
         fmt=options.get('button_format','fdf')
-        if fmt not in SUBMIT_FORMATS:raise ValueError('Choose a submission format.')
+        if fmt not in SUBMIT_FORMATS:raise ValueError(_('form_choose_submission_format'))
         value=(f'<< /S /SubmitForm /F << /FS /URL /F {fitz.get_pdf_str(url)} >> '
                f'/Flags {SUBMIT_FORMATS[fmt]} >>')
     elif action=='javascript':
         script=str(options.get('button_script','')).strip()
-        if not script:raise ValueError('Enter the script to run.')
+        if not script:raise ValueError(_('form_enter_script_run'))
         value=f'<< /S /JavaScript /JS {fitz.get_pdf_str(script)} >>'
-    else:raise ValueError('Choose a supported button action.')
+    else:raise ValueError(_('form_choose_supported_button_action'))
     doc.xref_set_key(xref,'A',value)
     # A newly chosen action replaces any legacy mouse-up action.
     doc.xref_set_key(xref,'AA/U','null')
 
 
 def describe(action,target):
-    if action=='reset':return 'Reset form'
-    if action=='goto':return f'Go to page {target+1}'
-    if action=='url':return f'Open {target}'
-    if action=='print':return 'Print document'
-    if action=='submit':return f"Submit ({(target or {}).get('format','fdf').upper()}) to {(target or {}).get('url','')}"
-    if action=='javascript':return 'Run JavaScript'
-    return 'No supported action configured'
+    if action=='reset':return _('form_reset_form')
+    if action=='goto':return _('form_go_to_page',target+1)
+    if action=='url':return _('form_open_target',target)
+    if action=='print':return _('form_print_document')
+    if action=='submit':return _('form_submit_to',(target or {}).get('format','fdf').upper(),(target or {}).get('url',''))
+    if action=='javascript':return _('form_run_javascript')
+    return _('form_no_supported_action_configured')

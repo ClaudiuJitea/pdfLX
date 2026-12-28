@@ -230,7 +230,7 @@ class FormController:
                 labels=[item[1] for item in pairs]
                 current=str(field['value'] or '')
                 if current not in exports:
-                    exports.insert(0,current);labels.insert(0,current or 'Choose…')
+                    exports.insert(0,current);labels.insert(0,current or _('form_choose'))
                 control=Gtk.DropDown.new_from_strings(labels)
                 control.set_selected(exports.index(current))
                 read=lambda:exports[control.get_selected()]
@@ -272,12 +272,12 @@ class FormController:
         self.count.set_text(str(len(fields)))
         self.count.set_visible(bool(fields))
         self.save.set_sensitive(self.fillable() and bool(self.pending))
-        types={7:('Text','qf-text'),2:('Checkbox','qf-checkbox'),3:('Dropdown','qf-dropdown'),4:('List','qf-list'),
-               5:('Radio','qf-radio'),6:('Signature','qf-signature'),1:('Button','qf-submit')}
+        types={7:(_('form_text'),'qf-text'),2:(_('form_checkbox'),'qf-checkbox'),3:(_('form_dropdown'),'qf-dropdown'),4:(_('form_list'),'qf-list'),
+               5:(_('form_radio'),'qf-radio'),6:(_('form_signature'),'qf-signature'),1:(_('form_button'),'qf-submit')}
         for field in fields:
             box=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=8)
             box.add_css_class('pdflx-card')
-            kind,icon=types.get(field['type'],('Field','qf-text'))
+            kind,icon=types.get(field['type'],(_('form_field'),'qf-text'))
             top=Gtk.Box(spacing=8)
             top.append(Gtk.Image(icon_name=f'editor-{icon}-symbolic'))
             names=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,hexpand=True)
@@ -316,15 +316,15 @@ class FormController:
                 getattr(control,'_form_signal_source',control).connect(signal,changed)
             actions=Gtk.Box(spacing=2)
             actions.add_css_class('pdflx-card-actions')
-            go=Gtk.Button(label='Select' if self.editable() else 'Fill',
-                          tooltip_text='Select on page' if self.editable() else 'Fill on page',hexpand=True,halign=Gtk.Align.START)
+            go=Gtk.Button(label=_('form_select') if self.editable() else _('form_fill'),
+                          tooltip_text=_('form_select_page') if self.editable() else _('form_fill_page'),hexpand=True,halign=Gtk.Align.START)
             def select(button,field=field):
                 self.window._load_page(field['page'])
                 if self.editable():self.interaction.select(field)
                 else:self.fill_field(field)
             go.connect('clicked',select)
             actions.append(go)
-            properties=Gtk.Button(icon_name='document-properties-symbolic',tooltip_text='Properties…',sensitive=self.editable())
+            properties=Gtk.Button(icon_name='document-properties-symbolic',tooltip_text=_('form_properties'),sensitive=self.editable())
             properties.connect('clicked',lambda button,field=field:self.edit_field(field))
             actions.append(properties)
             scripts=Gtk.Button(icon_name='editor-qf-scripts-symbolic',tooltip_text=_("qf_scripts"),
@@ -334,7 +334,7 @@ class FormController:
                 FieldScriptsDialog(self,field).present()
             scripts.connect('clicked',open_scripts)
             actions.append(scripts)
-            duplicate=Gtk.Button(icon_name='edit-copy-symbolic',tooltip_text='Duplicate radio group (Ctrl+D)' if field['type']==fitz.PDF_WIDGET_TYPE_RADIOBUTTON else 'Duplicate field (Ctrl+D)')
+            duplicate=Gtk.Button(icon_name='edit-copy-symbolic',tooltip_text=_('form_duplicate_radio_group_ctrl_d') if field['type']==fitz.PDF_WIDGET_TYPE_RADIOBUTTON else _('form_duplicate_field_ctrl_d'))
             duplicate.set_sensitive(self.editable() and not field.get('signed'))
             duplicate.connect('clicked',lambda button,field=field:self.duplicate_field(field))
             actions.append(duplicate)
@@ -359,7 +359,7 @@ class FormController:
         self.window._load_page(number)
         if hasattr(self,'interaction'):self.interaction.select(copy)
         if hasattr(self.window.pdf_view,'grab_focus'):self.window.pdf_view.grab_focus()
-        self.window.status_label.set_text('Duplicated '+copy['name'])
+        self.window.status_label.set_text(_('form_duplicated_field',copy['name']))
         self.state=None;self.refresh()
         return True
 
@@ -402,10 +402,10 @@ class FormController:
         from .form_properties import missing_required
         missing=missing_required(features.list_form_fields(self.source),self.pending)
         if missing:
-            self.message.set_text('Missing required fields: '+', '.join(field['name'] for field in missing))
+            self.message.set_text(_('form_missing_required_fields',', '.join(field['name'] for field in missing)))
             self.window._load_page(missing[0]['page'])
             self.window.pdf_view.queue_draw()
-        else:self.message.set_text('All required fields are complete.')
+        else:self.message.set_text(_('form_all_required_fields_are_complete'))
 
     def create_field(self):
         if not self.editable():
@@ -427,18 +427,18 @@ class FormController:
                 # Several initial selections are separated by semicolons.
                 values=[part.strip() for part in default.get_text().split(';') if part.strip()]
                 missing=[value for value in values if value not in options]
-                if missing:raise ValueError('Choose listed initial values.')
+                if missing:raise ValueError(_('form_choose_listed_initial_values'))
             if selected in ('combo','list','radio') and len(set(options))<2:
                 raise ValueError(_("form_choices_hint"))
             initial=checked.get_active() if selected=='checkbox' else default.get_text() or ('' if selected=='text' else None)
             if selected=='list' and read_settings().get('multi_select'):
                 initial=values
             elif selected in ('combo','list','radio') and initial is not None and initial not in options and not (selected=='combo' and read_settings()['editable_choice']):
-                raise ValueError('Choose a listed initial value.')
+                raise ValueError(_('form_choose_listed_initial_value'))
             settings=read_settings()
             if selected=='signature':settings['readonly']=False
             if selected=='button':
-                settings.update(button_caption=default.get_text().strip() or 'Reset form',**read_button())
+                settings.update(button_caption=default.get_text().strip() or _('form_reset_form'),**read_button())
             behaviour=read_behaviour() if selected in ('text','combo') else None
             if behaviour is not None:
                 from .ops import formbehaviour
@@ -451,12 +451,12 @@ class FormController:
         dialog=ToolDialog(self.window,_("tool_create_field"),choose)
         dialog.get_widget_for_response(Gtk.ResponseType.APPLY).set_label(_("form_draw_field"))
         name=dialog.entry(_("tool_field_name"),f'Field {number}')
-        kind=dialog.dropdown(_("tool_field_type"),[_("tool_text_field"),_("tool_checkbox"),_("tool_combo"),_("tool_list"),'Radio group',_("button_kind"),'Certificate signature'])
+        kind=dialog.dropdown(_("tool_field_type"),[_("tool_text_field"),_("tool_checkbox"),_("tool_combo"),_("tool_list"),_('form_radio_group'),_("button_kind"),_('form_certificate_signature')])
         required=dialog.check(_("tool_required"))
-        default=dialog.entry('Initial value')
+        default=dialog.entry(_('form_initial_value'))
         default_label=dialog.grid.get_child_at(0,dialog.row-1)
         read_button,show_button=self._button_controls(dialog,source)
-        checked=dialog.check('Checked initially')
+        checked=dialog.check(_('form_checked_initially'))
         from .form_style_ui import add_form_settings
         read_settings,multiline,editable_choice=add_form_settings(dialog)
         appearance_grid=dialog.grid
@@ -464,7 +464,7 @@ class FormController:
         dialog.grid=dialog.new_grid()
         dialog.row=0
         choices_page=dialog.grid
-        choices_tab=Gtk.Label(label='Options')
+        choices_tab=Gtk.Label(label=_('form_options'))
         dialog.form_notebook.append_page(choices_page,choices_tab)
         choices=dialog.multiline(_("form_choices_lines"),'Option 1\nOption 2')
         saved_grid,saved_row=dialog.grid,dialog.row
@@ -472,15 +472,15 @@ class FormController:
         read_behaviour,behaviour_page=add_behaviour_tab(dialog,source,None)
         behaviour_tab=dialog.form_notebook.get_tab_label(behaviour_page)
         dialog.grid,dialog.row=saved_grid,saved_row
-        hint=Gtk.Label(label='One option per line. Radio groups place one button for each option inside the area you draw.',wrap=True,xalign=0)
+        hint=Gtk.Label(label=_('form_one_option_per_line_radio'),wrap=True,xalign=0)
         dialog.grid.attach(hint,0,dialog.row,2,1)
         def behaviour_changed(*args):
             selected=kinds[kind.get_selected()]
             show_default=selected in ('text','combo','list','radio','button')
             default.set_visible(show_default)
             default_label.set_visible(show_default)
-            default_label.set_text('Button label' if selected=='button' else 'Initial value')
-            default.set_placeholder_text('Reset form' if selected=='button' else 'Optional')
+            default_label.set_text(_('form_button_label') if selected=='button' else _('form_initial_value'))
+            default.set_placeholder_text(_('form_reset_form') if selected=='button' else _('form_optional'))
             show_button(selected=='button')
             checked.set_visible(kind.get_selected()==1)
             dialog.form_kind_controls(selected)
@@ -491,8 +491,8 @@ class FormController:
             required.set_sensitive(selected not in ('button','signature'))
             appearance_grid.set_sensitive(selected!='signature')
             behaviour_grid.set_sensitive(selected!='signature')
-            dialog.message.set_text('Click the placed field to sign it with a certificate.' if selected=='signature' else
-                                    'Click the placed button to restore form defaults.' if selected=='button' else _("form_create_hint"))
+            dialog.message.set_text(_('form_click_placed_field_sign_certificate') if selected=='signature' else
+                                    _('form_click_placed_button_restore_form') if selected=='button' else _("form_create_hint"))
         kind.connect('notify::selected',behaviour_changed)
         behaviour_changed()
         dialog.present()
@@ -534,8 +534,8 @@ class FormController:
         name.set_sensitive(field['type']!=fitz.PDF_WIDGET_TYPE_SIGNATURE)
         control,read,signal=self.value_control(field)
         if field['type']==fitz.PDF_WIDGET_TYPE_BUTTON:
-            control=Gtk.Entry(text=field.get('button_caption') or 'Reset form',hexpand=True);read=None
-        dialog.field('Button label' if field['type']==fitz.PDF_WIDGET_TYPE_BUTTON else _("form_value"),control)
+            control=Gtk.Entry(text=field.get('button_caption') or _('form_reset_form'),hexpand=True);read=None
+        dialog.field(_('form_button_label') if field['type']==fitz.PDF_WIDGET_TYPE_BUTTON else _("form_value"),control)
         required=dialog.check(_("tool_required"),field['required'])
         required.set_sensitive(field['type'] not in (fitz.PDF_WIDGET_TYPE_SIGNATURE,fitz.PDF_WIDGET_TYPE_BUTTON))
         limit=dialog.spin(_("form_char_limit"),field['max_length'],0,100000)
@@ -555,15 +555,15 @@ class FormController:
         if field['type']==fitz.PDF_WIDGET_TYPE_SIGNATURE:dialog.grid.set_sensitive(False)
         if field['type']==fitz.PDF_WIDGET_TYPE_RADIOBUTTON:
             dialog.grid.set_sensitive(False)
-            dialog.message.set_text('Radio appearance is set when creating the group. Position and behaviour remain editable.')
+            dialog.message.set_text(_('form_radio_appearance_set_when_creating'))
         dialog.grid=dialog.new_grid()
         dialog.row=0
-        dialog.form_notebook.append_page(dialog.grid,Gtk.Label(label='Position'))
+        dialog.form_notebook.append_page(dialog.grid,Gtk.Label(label=_('form_position')))
         x0,y0,x1,y1=field['rect']
         x=dialog.spin('X · pt',x0,-100000,100000)
         y=dialog.spin('Y · pt',y0,-100000,100000)
-        width=dialog.spin('Width · pt',x1-x0,1,100000)
-        height=dialog.spin('Height · pt',y1-y0,1,100000)
+        width=dialog.spin(_('form_width_pt'),x1-x0,1,100000)
+        height=dialog.spin(_('form_height_pt'),y1-y0,1,100000)
         if field['type']==fitz.PDF_WIDGET_TYPE_SIGNATURE:dialog.grid.set_sensitive(False)
         move=Gtk.Button(label=_("form_redraw_bounds"))
         move.set_sensitive(field['type']!=fitz.PDF_WIDGET_TYPE_SIGNATURE)
@@ -577,7 +577,7 @@ class FormController:
         move.connect('clicked',redraw)
         dialog.grid.attach(move,0,dialog.row,2,1)
         if field['type']==fitz.PDF_WIDGET_TYPE_SIGNATURE:dialog.get_widget_for_response(Gtk.ResponseType.APPLY).set_sensitive(False)
-        dialog.message.set_text('Radio appearance is set when creating the group. Position and behaviour remain editable.'
+        dialog.message.set_text(_('form_radio_appearance_set_when_creating')
                                 if field['type']==fitz.PDF_WIDGET_TYPE_RADIOBUTTON else _("form_edit_hint"))
         dialog.present()
 
@@ -742,7 +742,7 @@ class FormController:
                 from .extended_form_fields import reset_form_fields
                 if not self.save_values():return
                 if self.window._mutate_document(lambda:reset_form_fields(self.window.doc),allow_view=True,allow_form=True):
-                    self.window.status_label.set_text('Form reset to its initial values.')
+                    self.window.status_label.set_text(_('form_form_reset_its_initial_values'))
             elif action=='goto':
                 if self.save_values():self.window._load_page(destination)
             elif action=='url':

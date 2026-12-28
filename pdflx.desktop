@@ -1,19 +1,13 @@
 [Desktop Entry]
+# The launcher's name until 0.5.0. Hidden, but kept so that file associations and
+# shortcuts made with it still open pdfLX.
 Version=1.0
 Type=Application
 Name=pdfLX
 GenericName=PDF Editor
-Comment=View, edit, sign, and create PDF documents
 Exec=pdflx %F
 Icon=pdflx
 Terminal=false
-Categories=Office;Viewer;GTK;
-Keywords=PDF;Editor;Viewer;Document;Form;Sign;Annotate;Merge;Print;
-MimeType=application/pdf;
+NoDisplay=true
 StartupNotify=true
 StartupWMClass=org.pdflx.Editor
-Actions=new-document;
-
-[Desktop Action new-document]
-Name=New Document
-Exec=pdflx --new

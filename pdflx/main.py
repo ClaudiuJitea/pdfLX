@@ -8,7 +8,7 @@ gi.require_version('Adw', '1')
 from gi.repository import Gtk, Gio, GLib, Adw
 
 from . import constants, desktop, theme
-from .i18n import _
+from .i18n import _, get_setting
 
 
 class PdfEditorApplication(Adw.Application):
@@ -36,6 +36,7 @@ class PdfEditorApplication(Adw.Application):
     def do_startup(self):
         Adw.Application.do_startup(self)
         theme.apply_color_scheme()
+        desktop.update_pinned_launcher()
 
     def do_activate(self):
         """Activate the main application window."""
@@ -65,9 +66,12 @@ class PdfEditorApplication(Adw.Application):
         options = command_line.get_options_dict()
         files = [command_line.create_file_for_arg(argument) for argument in command_line.get_arguments()[1:]]
         page = options.lookup_value('page', None)
+        starting = self.window is None
         self.open_files(files, int(page.get_string()) - 1 if page is not None else None)
         if options.contains('new'):
             GLib.idle_add(self.window.on_new_clicked)
+        elif starting and not files and get_setting('restore_tabs', True):
+            GLib.idle_add(self.window.restore_tabs)
         return 0
 
     def do_open(self, files, n_files, hint):
