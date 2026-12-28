@@ -11,7 +11,7 @@ gi.require_version('Adw', '1')
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 import pymupdf as fitz
 
-from pdflx import i18n, session_memory, window as window_module
+from pdflx import i18n, session_memory, window_files
 from pdflx.window import PdfEditorWindow
 
 app = Adw.Application(application_id='org.pdflx.TestSession', flags=Gio.ApplicationFlags.NON_UNIQUE)
@@ -72,7 +72,7 @@ def answers(*responses):
     def respond(_window, name):
         asked.append(name)
         return queue.pop(0)
-    return patch.object(window_module, 'show_save_changes_dialog', respond), asked
+    return patch.object(window_files, 'show_save_changes_dialog', respond), asked
 
 
 def key(window, keyval, state=NONE):
@@ -104,7 +104,7 @@ def failed_save_keeps_the_document():
     open_files(window, path)
     session = window._active_session
     modify(window, session)
-    failure = patch.object(window_module.pdf_handler, 'save_document', return_value=(False, 'No space left'))
+    failure = patch.object(window_files.pdf_handler, 'save_document', return_value=(False, 'No space left'))
     dialog, asked = answers(ACCEPT, ACCEPT)
     with dialog, failure:
         window.on_close_tab()
@@ -148,7 +148,7 @@ def closing_continues_after_naming_a_new_document():
 
     def choose(_parent, _title, callback=None, **_options):
         GLib.timeout_add(20, lambda: callback(Gio.File.new_for_path(str(target))) and False)
-    with dialog, patch.object(window_module, 'show_save_file_dialog', choose):
+    with dialog, patch.object(window_files, 'show_save_file_dialog', choose):
         window.close()
         spin(400)
     assert asked == ['draft.pdf'] and target.exists()
