@@ -22,6 +22,8 @@ def apply_layout(window, mode):
     window._page_scroll_delta = 0
     window.continuous_view.sync()
     window._update_ui_state()
+    if window._active_session.fit_to_view:
+        window._schedule_fit_document(window._active_session)
 
 
 # ---------------------------------------------------------------- presentation
@@ -33,10 +35,12 @@ def presentation(c):
     if getattr(w, '_document_only_view', False):
         w._exit_document_view()
         return
-    state = {'mode': session.scroll_mode, 'zoom': w.zoom_level, 'fit': session.fit_to_view}
+    state = {'mode': session.scroll_mode, 'zoom': w.zoom_level, 'fit': session.fit_to_view,
+             'fit_mode': session.fit_mode}
     apply_layout(w, 'page')
     w._presentation_state = state
     session.fit_to_view = True
+    session.fit_mode = 'page'
     w._toggle_fullscreen()
     w._schedule_fit_document(session)
     w.pdf_view.set_cursor(Gdk.Cursor.new_from_name('none'))
@@ -49,9 +53,10 @@ def presentation(c):
         if saved is not None and w._active_session is session:
             w._presentation_state = None
             session.fit_to_view = saved['fit']
+            session.fit_mode = saved['fit_mode']
             w.pdf_view.set_cursor(None)
             apply_layout(w, saved['mode'])
-            w._set_zoom(saved['zoom'])
+            w._set_zoom(saved['zoom'], preserve_fit=True)
         return GLib.SOURCE_REMOVE
     GLib.timeout_add(400, restore)
 

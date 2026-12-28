@@ -123,6 +123,7 @@ python3 -m venv --system-site-packages .venv
 ## Command line
 
 ```sh
+pdflx --page 3 report.pdf notes.pdf     # open files in tabs; also --new and --version
 pdflx-cli merge a.pdf b.pdf -o merged.pdf
 pdflx-cli optimize scans/*.pdf -d smaller/
 pdflx-cli bates contract.pdf --prefix ACME- -o numbered.pdf
@@ -138,6 +139,9 @@ pdflx-cli --help
 | `Ctrl+S` | Save |
 | `Ctrl+Z` / `Ctrl+Shift+Z` | Undo / redo |
 | `Ctrl+P` | Print |
+| `Ctrl+G` | Go to page |
+| `Ctrl+1` / `Ctrl+2` | Fit page / fit width |
+| `Ctrl+,` | Preferences |
 | `Ctrl+K` | AI assistant |
 | `Ctrl+H` | Find and replace |
 | `Ctrl+]` / `Ctrl+[` | Bring to front / send to back |
@@ -165,11 +169,14 @@ python -m unittest discover -s tests -p 'test_*.py'
 ```
 
 The tests need GTK and the app's dependencies; the GTK interaction tests also need a
-display. The code is organised as:
+display. `tests/run-headless.sh` runs them off-screen. The code is organised as:
 
 ```
 pdflx/
 ├── window.py            Main window, canvas, and tools
+├── navigation.py        Zoom, page navigation, and reading keys
+├── preferences.py       Preferences dialog
+├── theme.py             Light and dark palettes
 ├── dialogs.py           Shared dialog toolkit (SheetDialog, OperationDialog, rows)
 ├── print_dialog.py      Print dialog and sheet preview
 ├── stamp_dialog.py      Stamp designer

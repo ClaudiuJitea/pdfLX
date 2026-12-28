@@ -4,7 +4,7 @@ import math
 import gi
 gi.require_version("Gtk","4.0")
 from gi.repository import Gtk,GLib
-from . import pdf_handler
+from . import pdf_handler,theme
 
 
 SCROLLING_MODES=('continuous','spread','book')
@@ -256,7 +256,7 @@ class ContinuousView:
             self.window._last_pointer_pos=(x,y+self.starts[number]-self.starts[self.window.current_page_index])
 
     def draw(self,area,cr,width,height,number):
-        cr.set_source_rgb(.42,.42,.42)
+        cr.set_source_rgb(*theme.canvas_rgb())
         cr.paint()
         if not self.enabled or self.source.is_closed or number==self.active:
             return
@@ -268,9 +268,7 @@ class ContinuousView:
         page_width,page_height=self.sizes[number]
         x=max(0,(width-page_width*w.zoom_level)/2)
         y=max(0,(height-page_height*w.zoom_level)/2)
-        cr.set_source_rgba(0,0,0,.15)
-        cr.rectangle(x+4,y+4,page_width*w.zoom_level,page_height*w.zoom_level)
-        cr.fill()
+        theme.draw_page_shadow(cr,x,y,page_width*w.zoom_level,page_height*w.zoom_level)
         surface=pdf_handler.get_page_cairo_surface(self.source,number,w.zoom_level)
         if surface:
             cr.set_source_surface(surface,x,y)
@@ -309,7 +307,7 @@ class ContinuousView:
         self._zoom_pending=True
         self.busy=True
         w.zoom_level=new_zoom
-        w.zoom_label.set_text(f'{int(new_zoom*100)}%')
+        w.zoom_label.set_text(f'{round(new_zoom*100)}%')
         self.layout()
         active_width,active_height=self.sizes[w.current_page_index]
         w.current_pdf_page_width=int(active_width*new_zoom)

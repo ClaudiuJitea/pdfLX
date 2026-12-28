@@ -365,7 +365,7 @@ class DocumentToolsController:
 
     def _state_button(self,info):
         from .ops import annotations as annotation_ops
-        button=Gtk.MenuButton(icon_name='emblem-ok-symbolic',tooltip_text=_("comments_set_state"))
+        button=Gtk.MenuButton(icon_name='editor-check-symbolic',tooltip_text=_("comments_set_state"))
         button.set_sensitive(self.editable())
         popover=Gtk.Popover()
         box=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=2,margin_top=6,margin_bottom=6,

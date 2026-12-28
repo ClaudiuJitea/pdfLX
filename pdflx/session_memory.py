@@ -14,27 +14,19 @@ from pathlib import Path
 
 from gi.repository import GLib
 
+from . import paths
 from .i18n import get_setting, set_setting
 
 logger = logging.getLogger(__name__)
 
 POSITIONS_KEY = 'file_positions'
 MAX_POSITIONS = 200
-AUTOSAVE_SECONDS = 120
-
-
-def _state_dir():
-    base = os.environ.get('XDG_STATE_HOME') or os.path.join(Path.home(), '.local', 'state')
-    path = Path(base) / 'pdflx'
-    path.mkdir(parents=True, exist_ok=True)
-    return path
+AUTOSAVE_MINUTES = 2
+MAX_THUMBNAILS = 60
 
 
 def _cache_dir():
-    base = os.environ.get('XDG_CACHE_HOME') or os.path.join(Path.home(), '.cache')
-    path = Path(base) / 'pdflx' / 'thumbnails'
-    path.mkdir(parents=True, exist_ok=True)
-    return path
+    return paths.ensure_private(paths.cache_dir() / 'thumbnails')
 
 
 def _key(path):
@@ -43,7 +35,8 @@ def _key(path):
 
 # ---------------------------------------------------------------- reading position
 
-def remember_position(path, page, zoom=None, scroll_mode=None):
+def remember_position(path, page, zoom=None, scroll_mode=None, fit=None):
+    """Store where reading stopped. ``fit`` is 'width', 'page', or '' for a fixed zoom."""
     if not path:
         return
     positions = get_setting(POSITIONS_KEY, {}) or {}
@@ -52,7 +45,7 @@ def remember_position(path, page, zoom=None, scroll_mode=None):
     key = _key(path)
     positions.pop(key, None)
     positions[key] = {'page': int(page), 'zoom': float(zoom) if zoom else None, 'mode': scroll_mode,
-                      'time': int(time.time())}
+                      'fit': fit, 'time': int(time.time())}
     if len(positions) > MAX_POSITIONS:
         for old in sorted(positions, key=lambda k: positions[k].get('time', 0))[:len(positions) - MAX_POSITIONS]:
             positions.pop(old, None)
@@ -64,6 +57,10 @@ def recall_position(path):
         return None
     positions = get_setting(POSITIONS_KEY, {}) or {}
     return positions.get(_key(path)) if isinstance(positions, dict) else None
+
+
+def forget_positions():
+    set_setting(POSITIONS_KEY, {})
 
 
 # ---------------------------------------------------------------- thumbnails
@@ -82,8 +79,30 @@ def store_thumbnail(doc, path, width=96):
         page = doc[0]
         scale = width / max(1, page.rect.width)
         page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False, annots=True).save(str(thumbnail_path(path)))
+        prune_thumbnails()
     except Exception as error:
         logger.debug('Thumbnail cache failed for %s: %s', path, error)
+
+
+def prune_thumbnails(limit=MAX_THUMBNAILS):
+    """Keep only the newest previews; the start screen never shows more than a few."""
+    files = []
+    for entry in _cache_dir().glob('*.png'):
+        try:
+            files.append((entry.stat().st_mtime, entry))
+        except OSError:
+            continue
+    for _modified, entry in sorted(files, key=lambda item: item[0], reverse=True)[limit:]:
+        entry.unlink(missing_ok=True)
+
+
+def forget_thumbnails(files=None):
+    """Remove the cached previews of ``files``, or every preview."""
+    if files is None:
+        prune_thumbnails(0)
+        return
+    for path in files:
+        thumbnail_path(path).unlink(missing_ok=True)
 
 
 def cached_thumbnail(path):
@@ -99,9 +118,7 @@ def cached_thumbnail(path):
 # ---------------------------------------------------------------- recovery
 
 def recovery_dir():
-    path = _state_dir() / 'recovery'
-    path.mkdir(parents=True, exist_ok=True)
-    return path
+    return paths.ensure_private(paths.state_dir() / 'recovery')
 
 
 def pending_recoveries():
@@ -133,18 +150,31 @@ def discard_recovery(entry):
 class RecoveryManager:
     """Periodically snapshot modified sessions so work survives a crash."""
 
-    def __init__(self, window, interval=AUTOSAVE_SECONDS):
+    def __init__(self, window):
         self.window = window
+        self.enabled = False
+        self.source = None
+        self.configure()
+
+    def configure(self):
+        """(Re)start the timer from the user's preferences."""
+        self.stop()
         self.enabled = bool(get_setting('autosave_recovery', True))
-        self.source = GLib.timeout_add_seconds(interval, self.tick) if self.enabled else None
+        if not self.enabled:
+            for session in list(getattr(self.window, 'sessions', None) or ()):
+                self.discard(session)
+            return  # nothing is written until the user turns copies on again
+        try:
+            minutes = max(1, min(60, int(get_setting('autosave_minutes', AUTOSAVE_MINUTES))))
+        except (TypeError, ValueError):
+            minutes = AUTOSAVE_MINUTES
+        self.source = GLib.timeout_add_seconds(minutes * 60, self.tick)
 
     def _paths(self, session):
         base = recovery_dir() / session.session_id
         return base.with_suffix('.pdf'), base.with_suffix('.json')
 
     def tick(self):
-        if not self.enabled:
-            return GLib.SOURCE_REMOVE
         for session in list(getattr(self.window, 'sessions', ())):
             try:
                 self.snapshot(session)
@@ -152,13 +182,14 @@ class RecoveryManager:
                 logger.warning('Recovery snapshot failed: %s', error)
         return GLib.SOURCE_CONTINUE
 
-    def snapshot(self, session):
+    def snapshot(self, session, wait=False):
+        """Write a recovery copy; with ``wait``, return whether it reached the disk."""
         doc = session.doc
         if doc is None or not session.is_modified:
-            return
+            return False
         if doc.is_encrypted or getattr(doc, 'editor_password', ''):
             # Never write decrypted copies of protected documents to disk.
-            return
+            return False
         from .page_state import persist
         import pymupdf as fitz
         persist(doc)
@@ -166,6 +197,7 @@ class RecoveryManager:
         meta = {'original': session.pdf_path, 'title': session.title, 'time': int(time.time()),
                 'page': session.current_page_index, 'pid': os.getpid()}
         pdf_path, meta_path = self._paths(session)
+        written = threading.Event()
 
         def write():
             try:
@@ -173,9 +205,14 @@ class RecoveryManager:
                 temporary.write_bytes(data)
                 os.replace(temporary, pdf_path)
                 meta_path.write_text(json.dumps(meta), encoding='utf-8')
+                written.set()
             except OSError as error:
                 logger.warning('Could not write recovery copy: %s', error)
-        threading.Thread(target=write, daemon=True).start()
+        if wait:
+            write()
+        else:
+            threading.Thread(target=write, daemon=True).start()
+        return written.is_set()
 
     def discard(self, session):
         for path in self._paths(session):

@@ -4,13 +4,13 @@ The key is kept in the desktop keyring (libsecret) when available, otherwise in 
 file readable only by the user. OPENROUTER_API_KEY overrides both.
 """
 import os
-from pathlib import Path
-
+from .. import paths
 from ..i18n import get_setting, set_setting
 
 DEFAULT_BASE_URL = 'https://openrouter.ai/api/v1'
 DEFAULT_MAX_STEPS = 40
-_KEY_FILE = Path.home() / '.config' / 'pdflx' / 'openrouter.key'
+_KEY_FILE = paths.config_dir() / 'openrouter.key'
+_LEGACY_KEY_FILE = paths.legacy_config_dir() / 'openrouter.key'
 _SCHEMA = None
 
 
@@ -61,10 +61,17 @@ def api_key():
                 return value
         except Exception:
             pass
-    try:
-        return _KEY_FILE.read_text().strip()
-    except OSError:
-        return ''
+    for path in (_KEY_FILE, _LEGACY_KEY_FILE):
+        try:
+            return path.read_text().strip()
+        except OSError:
+            continue
+    return ''
+
+
+def _forget_key_files():
+    for path in (_KEY_FILE, _LEGACY_KEY_FILE):
+        path.unlink(missing_ok=True)
 
 
 def key_from_environment():
@@ -82,14 +89,14 @@ def set_api_key(value):
                                            'pdfLX OpenRouter API key', value, None)
             else:
                 Secret.password_clear_sync(schema, {'service': 'openrouter'}, None)
-            _KEY_FILE.unlink(missing_ok=True)
+            _forget_key_files()
             return 'keyring'
         except Exception:
             pass
     if not value:
-        _KEY_FILE.unlink(missing_ok=True)
+        _forget_key_files()
         return 'file'
-    _KEY_FILE.parent.mkdir(parents=True, exist_ok=True)
+    paths.ensure_private(_KEY_FILE.parent)
     descriptor = os.open(_KEY_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(descriptor, 'w') as handle:
         handle.write(value)

@@ -201,7 +201,7 @@ def verify_signatures(c):
 
 def _signature_card(item, c=None):
     from gi.repository import Adw
-    icons = {'valid': 'emblem-ok-symbolic', 'untrusted': 'dialog-warning-symbolic',
+    icons = {'valid': 'editor-check-symbolic', 'untrusted': 'dialog-warning-symbolic',
              'modified': 'dialog-warning-symbolic', 'invalid': 'dialog-error-symbolic'}
     row = Adw.ExpanderRow(title=item['field'] or _('verify_unnamed'),
                           subtitle=_(f"verify_status_{item['status']}"))

@@ -1,8 +1,13 @@
+import copy
 import json
+import logging
 import os
-from pathlib import Path
 
-_CONFIG_DIR = Path.home() / ".config" / "pdflx"
+from . import paths
+
+logger = logging.getLogger(__name__)
+
+_CONFIG_DIR = paths.config_dir()
 _CONFIG_FILE = _CONFIG_DIR / "settings.json"
 
 _STRINGS = {
@@ -239,8 +244,8 @@ _STRINGS = {
             "Tip: Use the Print button to print your PDF.",
             "Tip: Use Save As to save a copy with a new name.",
         ],
-        "zoom_out_tip": "Zoom Out (Ctrl+Scroll Down)",
-        "zoom_in_tip": "Zoom In (Ctrl+Scroll Up)",
+        "zoom_out_tip": "Zoom Out (Ctrl+−)",
+        "zoom_in_tip": "Zoom In (Ctrl++)",
         "prev_page_tip": "Previous Page",
         "next_page_tip": "Next Page",
         "add_page_tip": "Add New Page",
@@ -250,8 +255,8 @@ _STRINGS = {
         "err_duplicating_page": "Error duplicating page: {}",
         "search_document_tip": "Find in Document (Ctrl+F)",
         "search_placeholder": "Find text in this PDF",
-        "search_previous_tip": "Previous Match",
-        "search_next_tip": "Next Match",
+        "search_previous_tip": "Previous Match (Shift+F3)",
+        "search_next_tip": "Next Match (F3)",
         "search_close_tip": "Close Search",
         "search_scanning": "Searching…",
         "search_no_results": "No matches",
@@ -345,12 +350,12 @@ _STRINGS = {
         "loaded": "Loaded: {}",
         "new_doc_loaded": "New document loaded.",
         "saving": "Saving {}…",
-        "saved": "Saved and reloaded: {}",
+        "saved": "Saved: {}",
         "save_failed": "Save failed.",
         "doc_load_failed": "Document could not be loaded.",
         "scan_fonts": "Scanning system fonts…",
-        "unsaved_changes": "There are unsaved changes. Do you want to save before closing/opening?",
-        "unsaved_title": "Unsaved Changes",
+        "unsaved_changes": "“{}” has changes that are not saved. They are lost if you do not save them.",
+        "unsaved_title": "Save Changes?",
         "delete_page_confirm": "Are you sure you want to delete this page?",
         "delete_confirm_title": "Delete Page",
         "delete_text_confirm": "Delete selected text?\n'{}'",
@@ -556,8 +561,8 @@ _STRINGS = {
         "btn_cancel_label": "_Cancel",
         "font_tip_original": "Font Family (Original PDF: {})",
         "dbg_discarding_unsaved": "Discarding unsaved changes.",
-        "import_pdf_title": "Import PDF",
-        "import_pdf_confirm": "Are you sure you want to merge '{}' into the current PDF or open it?",
+        "import_pdf_title": "Add or Open PDF?",
+        "import_pdf_confirm": "Insert the pages of “{}” after the current page, or open it separately?",
         "err_merge_title": "PDF Merge Error",
         "open_pdf_title": "Open PDF File",
         "save_as_title": "Save PDF As...",
@@ -589,7 +594,7 @@ _STRINGS = {
         "err_add_page_title": "Add Page Error",
         "err_no_doc_open_msg": "Please open a document first.",
         "err_cannot_delete_last_page_title": "Cannot Delete Page",
-        "delete_page_warn_msg": "Page {} will be deleted. This operation cannot be undone. Do you want to continue?",
+        "delete_page_warn_msg": "Page {} will be deleted. You can bring it back with Undo until the document is closed.",
         "delete_page_warn_title": "Delete Page",
         "err_delete_page_title": "Delete Page Error",
         "err_move_page_title": "Move Page Error",
@@ -683,30 +688,51 @@ _STRINGS = {
 }
 
 def _load_settings() -> dict:
+    source = _CONFIG_FILE
+    if not source.exists():
+        source = paths.legacy_config_dir() / _CONFIG_FILE.name
     try:
-        if _CONFIG_FILE.exists():
-            with open(_CONFIG_FILE, "r", encoding="utf-8") as f:
-                return json.load(f)
-    except Exception:
-        pass
-    return {}
+        data = json.loads(source.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return data
+        raise ValueError("settings are not a JSON object")
+    except FileNotFoundError:
+        return {}
+    except OSError as error:
+        logger.warning("Could not read settings: %s", error)
+        return {}
+    except ValueError as error:
+        # Keep the damaged file: the next change writes a new settings.json.
+        backup = source.with_name(source.name + ".damaged")
+        logger.warning("Settings are damaged, using defaults (kept as %s): %s", backup, error)
+        try:
+            os.replace(source, backup)
+        except OSError:
+            pass
+        return {}
 
 def _save_settings(data: dict):
+    temporary = _CONFIG_FILE.with_name(_CONFIG_FILE.name + ".part")
     try:
-        _CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        with open(_CONFIG_FILE, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
-    except Exception as e:
-        print(f"Warning: Could not save settings: {e}")
+        paths.ensure_private(_CONFIG_DIR)
+        temporary.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        paths.replace_file(temporary, _CONFIG_FILE)
+    except (OSError, TypeError, ValueError) as error:
+        logger.warning("Could not save settings: %s", error)
+        temporary.unlink(missing_ok=True)
 
 _settings = _load_settings()
 _active_lang: str = _settings.get("language", "en")
 
 def get_setting(key: str, default=None):
-    return _settings.get(key, default)
+    # A copy, so changing a returned list or dict never alters the stored value.
+    return copy.deepcopy(_settings.get(key, default))
 
 def set_setting(key: str, value):
-    _settings[key] = value
+    if key in _settings and _settings[key] == value:
+        return
+    # Copy containers: callers may keep changing the object they passed in.
+    _settings[key] = copy.deepcopy(value)
     _save_settings(_settings)
 
 def get_language() -> str:
@@ -719,7 +745,7 @@ def set_language(lang: str):
     _active_lang = lang
     _settings["language"] = lang
     _save_settings(_settings)
-    import sys, os
+    import sys
     os.execv(sys.executable, [sys.executable] + sys.argv)
 
 SUPPORTED_LANGUAGES = [

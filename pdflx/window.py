@@ -1,6 +1,6 @@
 import copy
-from typing import Optional, List, Dict, Tuple, Any
-from .undo_manager import UndoManager, EditObjectCommand, AddObjectCommand, AddTableCommand, EditTableCommand, DocumentMutationCommand, DeleteObjectCommand, CompositeCommand, RotatePageCommand, RotateObjectCommand
+from typing import Optional
+from .undo_manager import UndoManager, EditObjectCommand, AddObjectCommand, AddTableCommand, EditTableCommand, DocumentMutationCommand, DeleteObjectCommand, CompositeCommand, RotateObjectCommand
 from .i18n import _, get_setting, set_setting
 
 import gi
@@ -10,6 +10,8 @@ import cairo
 import threading
 import math
 import re
+
+IMAGE_EXTENSIONS = ('.png', '.jpg', '.jpeg', '.gif', '.bmp')
 
 # Screen pixels the pointer must travel before a press on an object becomes a drag.
 DRAG_THRESHOLD = 5.0
@@ -21,12 +23,11 @@ except ImportError:
 
 gi.require_version('Gtk', '4.0')
 gi.require_version('Adw', '1')
-from gi.repository import Gtk, Gio, GLib, Adw, Gdk, GdkPixbuf, Pango, GObject, PangoCairo
+from gi.repository import Gtk, Gio, GLib, Adw, Gdk, GdkPixbuf, Graphene, Pango, GObject, PangoCairo
 
-from . import constants
+from . import constants, desktop, navigation, paths, preferences, theme
 from . import pdf_handler
 from . import document_features
-from . import print_handler
 from .welcome_view import WelcomeView 
 from .models import PdfPage, EditableText, BASE14_FALLBACK_MAP, EditableImage, EditableShape, EditableStroke, DocumentSession
 from .ui_components import (
@@ -49,6 +50,14 @@ from .form_ui import FormController
 from . import session_memory
 import logging
 logger = logging.getLogger(__name__)
+
+ZOOM_KEYS = {Gdk.KEY_plus: 1, Gdk.KEY_equal: 1, Gdk.KEY_KP_Add: 1, Gdk.KEY_minus: -1,
+             Gdk.KEY_KP_Subtract: -1, Gdk.KEY_0: 0, Gdk.KEY_KP_0: 0}
+# Tools that Escape leaves for the Select tool.
+ESCAPE_TOOLS = ("add_text", "add_image", "add_rectangle", "add_ellipse", "add_checkmark", "add_cross",
+                "add_shape", "add_line", "pen", "highlighter", "signature", "erase_highlight", "sticky_note",
+                "drag")
+
 
 class PdfEditorWindow(Adw.ApplicationWindow):
     """Main application window providing PDF viewing, editing, annotation, and exporting capabilities."""
@@ -81,6 +90,10 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.tab_view = None
         self.tab_bar = None
         self._is_switching_tabs = False
+        self._at_home = False
+        self._closing = False
+        self._close_declined = set()
+        self.logout_guard = desktop.LogoutGuard(self)
 
         self.current_file_path = None
         self.original_file_path = None
@@ -165,13 +178,13 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.inline_editor_widget = None
         self.inline_editor_text_obj = None
 
+        theme.install()
         self._build_ui()
         self._setup_controllers()
         self._connect_actions()
-        self._apply_css()
+        self._recent_files_changed()
         self.recovery = session_memory.RecoveryManager(self)
-        app = self.get_application()
-        if app is not None and app.get_application_id() == constants.APP_ID:
+        if desktop.is_real_app(self):
             GLib.timeout_add(600, self._offer_recovery)
         self._update_ui_state() 
 
@@ -209,18 +222,9 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         else:
             self.font_store.append([_("font_none"), ""])
             self.font_combo.set_active(0)
-            print("WARNING: utils.FONT_FAMILY_LIST_SORTED is empty.")
+            logger.warning("Utils.FONT_FAMILY_LIST_SORTED is empty.")
         
         self._update_ui_state()
-
-    def _apply_css(self):
-        """Apply the application stylesheet (pdflx/style.css) for toolbars, canvas, sidebar, and popovers."""
-        css_provider = Gtk.CssProvider()
-        css_provider.load_from_path(str(Path(__file__).with_name('style.css')))
-        Gtk.StyleContext.add_provider_for_display(
-            Gdk.Display.get_default(), css_provider,
-            Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
-        )
 
     @property
     def active_session(self) -> DocumentSession:
@@ -240,6 +244,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         if getattr(self,'_document_only_view',False) and self._active_session is not session:
             self._exit_document_view()
         if self._active_session is session:
+            if session.doc is not None:
+                self._show_editor()
             # Ensure editor_container is parented correctly even if session unchanged
             if getattr(session, 'bin_widget', None) and hasattr(self, 'editor_container'):
                 if self.editor_container.get_parent() != session.bin_widget:
@@ -300,10 +306,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
         if session.doc is not None:
             self.set_title(f"{constants.APP_NAME} - {session.display_title}")
-            if hasattr(self, 'stack') and self.stack:
-                self.stack.set_visible_child_name("editor")
-            if hasattr(self, 'tab_bar') and self.tab_bar:
-                self.tab_bar.set_visible(True)
+            self._show_editor()
             if hasattr(self, 'pdf_scroll'):
                 has_objects = bool(session.editable_texts or session.editable_shapes or session.editable_strokes or session.editable_images or session.is_modified)
                 self._load_page(session.current_page_index, reload_objects=(not has_objects))
@@ -314,6 +317,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                     self.thumbnail_selection_model.set_selected(session.current_page_index)
                 except Exception:
                     pass
+        elif session.loading:
+            self._show_loading_state(session)
         else:
             self.set_title(constants.APP_NAME)
             if hasattr(self, 'stack') and self.stack:
@@ -364,11 +369,12 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             page = session.tab_page
             display_title = session.display_title
             page.set_title(display_title)
-            page.set_tooltip(session.pdf_path or _("untitled_document") if "_" in dir() else (session.pdf_path or "Untitled Document"))
-            page.set_icon(Gio.ThemedIcon.new("application-pdf-symbolic"))
-            page.set_needs_attention(session.is_modified)
-        except Exception:
-            pass
+            # Tab tooltips are Pango markup; an unescaped "&" would hide the whole tooltip.
+            page.set_tooltip(GLib.markup_escape_text(session.pdf_path or session.title))
+            page.set_icon(Gio.ThemedIcon.new("x-office-document-symbolic"))
+            page.set_loading(session.loading)
+        except Exception as error:
+            logger.warning("Could not update the tab title: %s", error)
 
     def get_session_by_tab_page(self, page) -> Optional[DocumentSession]:
         """Find the DocumentSession associated with the specified Adw.TabPage."""
@@ -397,31 +403,15 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
     def _on_tab_close_page(self, tab_view, page) -> bool:
         """Handle tab close request, prompting to save unsaved modifications."""
-        target_session = self.get_session_by_tab_page(page)
-        if target_session:
-            if target_session.is_modified:
-                self.set_active_session(target_session)
-                response = show_save_changes_dialog(self)
-                if response == Gtk.ResponseType.ACCEPT:
-                    if target_session.pdf_path:
-                        self.save_document(target_session.pdf_path, incremental=False)
-                    else:
-                        self.on_save_as(None, None)
-                        if target_session.is_modified:
-                            self.tab_view.close_page_finish(page, False)
-                            return True
-                elif response == Gtk.ResponseType.REJECT:
-                    pass
-                else:  # Cancel
-                    self.tab_view.close_page_finish(page, False)
-                    return True
-
-            self.tab_view.close_page_finish(page, True)
-            target_session.tab_page = None
-            self.remove_session(target_session)
-            return True
-
+        session = self.get_session_by_tab_page(page)
+        if session and session.is_modified and session.doc is not None:
+            if not self._may_discard(session, lambda: self.close_session(session)):
+                self.tab_view.close_page_finish(page, False)
+                return True
         self.tab_view.close_page_finish(page, True)
+        if session:
+            session.tab_page = None
+            self.remove_session(session)
         return True
 
     def _on_tab_page_reordered(self, tab_view, page, position):
@@ -432,13 +422,11 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self.sessions.insert(position, session)
 
     def _on_tab_extra_drag_drop(self, tab_bar, page, value):
-        """Handle dropping a PDF file onto the TabBar to open it in a new tab."""
-        if isinstance(value, Gio.File):
-            filepath = value.get_path()
-            if filepath and filepath.lower().endswith('.pdf'):
-                GLib.idle_add(self.load_document, filepath, 0, True)
-                return True
-        return False
+        """Open files dropped onto the tab bar, each in its own tab."""
+        paths = self._dropped_paths(value)
+        if paths:
+            GLib.idle_add(self.open_paths, paths)
+        return bool(paths)
 
     def create_session(self, doc=None, filepath=None) -> DocumentSession:
         """Create a new DocumentSession configured for this window."""
@@ -459,6 +447,13 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 self._create_tab_for_session(session)
         if switch_to:
             self.set_active_session(session)
+
+    def close_session(self, session):
+        """Close a tab that needs no further questions."""
+        page = session.tab_page
+        if page is not None:
+            session.is_modified = False
+            self.tab_view.close_page(page)
 
     def remove_session(self, session_or_id):
         """Remove a session from the session pool, close its tab, and cleanly close it."""
@@ -487,7 +482,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
         if target_session.doc is not None and target_session.pdf_path:
             session_memory.remember_position(target_session.pdf_path, target_session.current_page_index,
-                                             target_session.zoom_level, target_session.scroll_mode)
+                                             target_session.zoom_level, target_session.scroll_mode,
+                                             target_session.fit_mode if target_session.fit_to_view else '')
         if hasattr(self, 'recovery'):
             self.recovery.discard(target_session)
         target_session.close()
@@ -862,19 +858,22 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         left_actions.append(self.home_button)
 
         self.toggle_sidebar_button = Gtk.Button.new_from_icon_name("sidebar-show-symbolic")
-        self.toggle_sidebar_button.set_tooltip_text("Toggle Page Preview (F9)")
+        self.toggle_sidebar_button.set_tooltip_text(_("sidebar_toggle_tip"))
         self.toggle_sidebar_button.add_css_class("flat")
         self.toggle_sidebar_button.add_css_class("active")
         icon_button(self.toggle_sidebar_button)
         self.toggle_sidebar_button.connect("clicked", self._toggle_sidebar)
         left_actions.append(self.toggle_sidebar_button)
 
-        self.open_button = Gtk.Button(valign=Gtk.Align.CENTER)
+        self.recent_menu = Gio.Menu()
+        self.open_button = Adw.SplitButton(valign=Gtk.Align.CENTER, menu_model=self.recent_menu,
+                                           dropdown_tooltip=_("menu_open_recent"))
         open_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         open_icon = Gtk.Image.new_from_icon_name("document-open-symbolic")
         open_icon.set_pixel_size(16)
         open_box.append(open_icon)
-        open_box.append(Gtk.Label(label=_("btn_open_doc")))
+        open_label = Gtk.Label(label=_("btn_open_doc"))
+        open_box.append(open_label)
         self.open_button.set_child(open_box)
         self.open_button.set_tooltip_text(f"{_('btn_open_doc')} (Ctrl+O)")
         self.open_button.add_css_class("flat")
@@ -931,7 +930,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         right_actions.append(self.search_button)
 
         self.image_tools_button=Gtk.Button(icon_name='editor-image-tools-symbolic',visible=False)
-        self.image_tools_button.set_tooltip_text('Image tools — select an image to edit it')
+        self.image_tools_button.set_tooltip_text(_("image_tools_tip"))
         self.image_tools_button.add_css_class('flat')
         icon_button(self.image_tools_button)
         self.image_tools_button.connect('clicked',lambda *_:self.image_tools.toggle())
@@ -942,7 +941,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         save_icon = Gtk.Image.new_from_icon_name("document-save-symbolic")
         save_icon.set_pixel_size(16)
         save_box.append(save_icon)
-        save_box.append(Gtk.Label(label=_("btn_save")))
+        save_label = Gtk.Label(label=_("btn_save"))
+        save_box.append(save_label)
         self.save_button.set_child(save_box)
         self.save_button.set_tooltip_text(f"{_('btn_save')} (Ctrl+S)")
         self.save_button.add_css_class("header-save-btn")
@@ -1075,7 +1075,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.tab_bar.set_end_action_widget(new_tab_btn)
 
         try:
-            self.tab_bar.setup_extra_drop_target(Gdk.DragAction.COPY, [Gio.File])
+            self.tab_bar.setup_extra_drop_target(Gdk.DragAction.COPY, [Gdk.FileList])
             self.tab_bar.connect("extra-drag-drop", self._on_tab_extra_drag_drop)
         except Exception:
             pass
@@ -1090,8 +1090,16 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
         self.main_box.append(self.stack)
 
-        welcome_view = WelcomeView(parent_window=self)
-        self.stack.add_named(welcome_view, "welcome")
+        self.welcome_view = WelcomeView(parent_window=self)
+        self.stack.add_named(self.welcome_view, "welcome")
+
+        loading_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16,
+                              halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER, vexpand=True)
+        loading_box.append(Gtk.Spinner(spinning=True, width_request=32, height_request=32))
+        self.loading_label = Gtk.Label(ellipsize=Pango.EllipsizeMode.MIDDLE, max_width_chars=60)
+        self.loading_label.add_css_class("dim-label")
+        loading_box.append(self.loading_label)
+        self.stack.add_named(loading_box, "loading")
 
         self.paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL, wide_handle=False, vexpand=True, hexpand=True, shrink_start_child=False)
         
@@ -1099,7 +1107,12 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
         content_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0, vexpand=True)
         self._create_main_toolbar()
-        content_box.append(self.main_toolbar)
+        # Scrolls in narrow windows; its full width would otherwise push the canvas off screen.
+        toolbar_scroller = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.AUTOMATIC,
+                                              vscrollbar_policy=Gtk.PolicyType.NEVER)
+        toolbar_scroller.set_child(self.main_toolbar)
+        self.main_toolbar.bind_property('visible', toolbar_scroller, 'visible', GObject.BindingFlags.SYNC_CREATE)
+        content_box.append(toolbar_scroller)
         
         self.pdf_scroll = Gtk.ScrolledWindow(hexpand=True, vexpand=True,
                                             hscrollbar_policy=Gtk.PolicyType.AUTOMATIC,
@@ -1186,8 +1199,16 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                         old_parent.set_child(None)
                     self._active_session.bin_widget.set_child(self.editor_container)
 
+        # Narrow windows keep every control but drop the text beside header icons.
+        self.set_size_request(640, 480)
+        narrow = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 980px"))
+        for widget in (open_label, save_label, self.mode_toggle_label, self.zoom_slider):
+            narrow.add_setter(widget, "visible", False)
+        self.add_breakpoint(narrow)
+
     def _create_statusbar(self):
         """Keep status and page navigation aligned with the document canvas."""
+        self.navigation = navigation.Navigation(self)
         self.status_bar_box = Gtk.CenterBox(orientation=Gtk.Orientation.HORIZONTAL)
         self.status_bar_box.add_css_class('statusbar')
 
@@ -1226,7 +1247,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.next_button.add_css_class("status-btn")
 
         center_nav_box.append(self.prev_button)
-        center_nav_box.append(self.page_label)
+        self.navigation.page_button.set_child(self.page_label)
+        center_nav_box.append(self.navigation.page_button)
         center_nav_box.append(self.next_button)
         self.status_bar_box.set_center_widget(center_nav_box)
 
@@ -1253,7 +1275,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.zoom_slider.set_size_request(120, -1)
         self.zoom_slider.set_valign(Gtk.Align.CENTER)
         self.zoom_slider.add_css_class("status-zoom-slider")
-        self.zoom_slider.set_tooltip_text(_("Zoom"))
+        self.zoom_slider.set_tooltip_text(_("zoom_slider_tip"))
+        self.zoom_slider.update_property([Gtk.AccessibleProperty.LABEL], [_("zoom_slider_tip")])
         self.zoom_slider.connect("value-changed", self._on_zoom_slider_changed)
 
         zoom_in = Gtk.Button.new_from_icon_name("editor-zoom-in-symbolic")
@@ -1272,7 +1295,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         zoom_box.append(zoom_out)
         zoom_box.append(self.zoom_slider)
         zoom_box.append(zoom_in)
-        zoom_box.append(self.zoom_label)
+        self.navigation.zoom_button.set_child(self.zoom_label)
+        zoom_box.append(self.navigation.zoom_button)
         self.status_bar_box.set_end_widget(zoom_box)
 
         for button in (self.prev_button, self.next_button, zoom_out, zoom_in):
@@ -1387,26 +1411,17 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
     def _toggle_sidebar(self, button=None):
         """Toggle sidebar visibility."""
-        if hasattr(self, 'sidebar_box') and self.sidebar_box:
-            is_vis = self.sidebar_box.get_visible()
-            self.sidebar_box.set_visible(not is_vis)
-            if hasattr(self, 'toggle_sidebar_button') and self.toggle_sidebar_button:
-                if not is_vis:
-                    self.toggle_sidebar_button.add_css_class("active")
-                else:
-                    self.toggle_sidebar_button.remove_css_class("active")
+        self.set_sidebar_visible(not self.sidebar_box.get_visible())
 
     def _update_window_title(self):
         """Update window title and Adw.WindowTitle widget."""
         if hasattr(self, 'window_title') and self.window_title:
-            if self._active_session and self._active_session.doc:
+            if self._active_session and self._active_session.doc and not self._at_home:
                 title = self._active_session.display_title
-                if self.document_modified:
-                    title = "* " + title
                 self.window_title.set_title(title)
                 self.window_title.set_tooltip_text(title)
                 page_count = pdf_handler.get_page_count(self._active_session.doc)
-                self.window_title.set_subtitle(f"Page {self.current_page_index + 1} of {page_count}")
+                self.window_title.set_subtitle(_("header_page_of", self.current_page_index + 1, page_count))
                 if 0 <= self.current_page_index < page_count:
                     page = self.doc.load_page(self.current_page_index)
                     self.preview_page_name.set_text(_("page_info").format(self.current_page_index + 1))
@@ -1468,8 +1483,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.page_count_badge.add_css_class("sidebar-count-badge")
         pages_header.append(self.page_count_badge)
 
-        self.hide_pages_button = Gtk.Button.new_from_icon_name("sidebar-hide-symbolic")
-        self.hide_pages_button.set_tooltip_text("Hide Pages sidebar (F9)")
+        self.hide_pages_button = Gtk.Button.new_from_icon_name("window-close-symbolic")
+        self.hide_pages_button.set_tooltip_text(_("sidebar_hide_tip"))
         self.hide_pages_button.add_css_class("flat")
         self.hide_pages_button.add_css_class("pages-hide-button")
         self.hide_pages_button.connect("clicked", self._toggle_sidebar)
@@ -2008,7 +2023,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
     def _setup_controllers(self):
         """Setup controllers."""
-        drop_target = Gtk.DropTarget.new(Gio.File, Gdk.DragAction.COPY)
+        drop_target = Gtk.DropTarget.new(Gdk.FileList, Gdk.DragAction.COPY)
         drop_target.connect('drop', self.on_drop)
         self.add_controller(drop_target)
 
@@ -2052,7 +2067,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         # drag gesture claims the same primary-button sequence.
         drag_controller.group(click_controller)
 
-        thumbnail_drop = Gtk.DropTarget.new(Gio.File, Gdk.DragAction.COPY)
+        thumbnail_drop = Gtk.DropTarget.new(Gdk.FileList, Gdk.DragAction.COPY)
         thumbnail_drop.connect('drop', self.on_thumbnail_drop)
         self.thumbnails_list.add_controller(thumbnail_drop)
 
@@ -2090,6 +2105,18 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         action_open = Gio.SimpleAction.new('open', None)
         action_open.connect('activate', lambda a, p: self.on_open_clicked(None))
         self.add_action(action_open)
+
+        action_recent = Gio.SimpleAction.new('open_recent', GLib.VariantType.new('s'))
+        action_recent.connect('activate', lambda a, path: self.open_path(path.get_string()))
+        self.add_action(action_recent)
+
+        action_folder = Gio.SimpleAction.new('show_in_folder', None)
+        action_folder.connect('activate', lambda a, p: desktop.show_in_folder(self, self.current_file_path))
+        self.add_action(action_folder)
+
+        action_preferences = Gio.SimpleAction.new('preferences', None)
+        action_preferences.connect('activate', lambda a, p: preferences.PreferencesDialog(self).present(self))
+        self.add_action(action_preferences)
 
         action_quick_guide = Gio.SimpleAction.new('quick_guide', None)
         action_quick_guide.connect('activate', self._on_quick_guide_activated)
@@ -2203,6 +2230,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             app.set_accels_for_action("win.redo", ["<Control>y", "<Control><Shift>z"])
             app.set_accels_for_action("win.print", ["<Control>p"])
             app.set_accels_for_action("win.quick_guide", ["F1"])
+            app.set_accels_for_action("win.preferences", ["<Control>comma"])
             app.set_accels_for_action("win.rotate_page_cw", ["<Control><Shift>r"])
             app.set_accels_for_action("win.rotate_page_ccw", ["<Control><Shift>l"])
 
@@ -2233,6 +2261,9 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         if self.lookup_action("save"):
             self.lookup_action("save").set_enabled(has_doc and self.document_modified)
         self.lookup_action("save_as").set_enabled(has_doc)
+        self.lookup_action("show_in_folder").set_enabled(has_doc and bool(self.current_file_path))
+        self.navigation.update_state()
+        self.logout_guard.sync()
         can_copy = getattr(self._active_session, 'can_copy', True)
         can_print = getattr(self._active_session, 'can_print', True)
         self.lookup_action("search").set_enabled(has_doc and can_copy)
@@ -2260,7 +2291,10 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.search_button.set_sensitive(has_doc and can_copy)
         for control in (self.search_button, self.save_button, self.mode_toggle_button,
                         self.toggle_sidebar_button, self.header_history):
-            control.set_visible(has_doc)
+            control.set_visible(has_doc and not self._at_home)
+        returning = has_doc and self._at_home
+        self.home_button.set_icon_name("go-previous-symbolic" if returning else "go-home-symbolic")
+        self.home_button.set_tooltip_text(_("home_return_tip") if returning else _("home_button_tip"))
         for act_name in ("export_as", "export_docx", "export_txt"):
             act = self.lookup_action(act_name)
             if act:
@@ -2511,21 +2545,20 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         elif self.tool_mode in ('form_create','form_reposition','stamp','sticky_note','certificate_signature'):
             self.pdf_view.set_cursor(Gdk.Cursor.new_from_name('crosshair'))
 
+        loading = self._active_session is not None and self._active_session.loading
         if has_doc:
-            self.stack.set_visible_child_name("editor")
-        else:
+            if not self._at_home:
+                self.stack.set_visible_child_name("editor")
+        elif not loading:
             self.stack.set_visible_child_name("welcome")
 
         if has_doc:
             self.update_page_label()
-            if self.document_modified and not self.get_title().endswith("*"):
-                self.set_title(self.get_title() + "*")
-            elif not self.document_modified and self.get_title().endswith("*"):
-                self.set_title(self.get_title()[:-1])
         else:
             self.page_label.set_text(_("page_info_count").format(0, 0))
             self.zoom_label.set_text("100%")
-            self.status_label.set_text(_("status_open_or_drop"))
+            if not loading:
+                self.status_label.set_text(_("status_open_or_drop"))
             self.set_title(constants.APP_NAME)
             self.document_modified = False
 
@@ -2556,6 +2589,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         if self.inline_editor_widget is not None:
             self._apply_and_hide_editor(force_apply=True)
         self._active_session.scroll_mode='continuous' if button.get_active() else 'page'
+        if self._active_session.fit_to_view:
+            self._schedule_fit_document(self._active_session)
         self._update_scroll_mode_icon(button.get_active())
         self._page_scroll_delta=0
         self.continuous_view.sync()
@@ -2575,38 +2610,63 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         """Prepend filepath to recent_opened_files setting, deduplicate, and limit to 15."""
         if not filepath:
             return
-        try:
-            filepath_str = str(filepath)
-            norm_path = os.path.abspath(os.path.normpath(filepath_str))
-            recents = get_setting("recent_opened_files", [])
-            if not isinstance(recents, list):
-                recents = []
-            updated = [
-                p for p in recents
-                if isinstance(p, str) and os.path.abspath(os.path.normpath(p)) != norm_path
-            ]
-            updated.insert(0, norm_path)
-            updated = updated[:15]
-            set_setting("recent_opened_files", updated)
-        except Exception as e:
-            print(f"Warning: Failed to record recent file {filepath}: {e}")
+        path = os.path.abspath(str(filepath))
+        recents = [p for p in self.recent_files() if os.path.abspath(p) != path]
+        set_setting("recent_opened_files", [path] + recents[:14])
+        desktop.add_to_desktop_recents(self, path)
+        self._recent_files_changed()
 
-    def load_document(self, filepath, target_page=0, in_new_tab=None):
-        """Load document into active session or a new tab."""
+    def recent_files(self):
+        """Paths of recently opened files, newest first."""
+        recents = get_setting("recent_opened_files", [])
+        return [p for p in recents if isinstance(p, str) and p] if isinstance(recents, list) else []
+
+    def forget_recent_file(self, filepath):
+        path = os.path.abspath(filepath)
+        set_setting("recent_opened_files", [p for p in self.recent_files() if os.path.abspath(p) != path])
+        session_memory.forget_thumbnails([path])
+        self._recent_files_changed()
+
+    def clear_recent_files(self):
+        """Forget the recent files with their page previews and reading positions."""
+        set_setting("recent_opened_files", [])
+        session_memory.forget_thumbnails()
+        session_memory.forget_positions()
+        self._recent_files_changed()
+
+    def _recent_files_changed(self):
+        self.welcome_view.refresh_recent_files()
+        self.recent_menu.remove_all()
+        for path in [p for p in self.recent_files() if os.path.isfile(p)][:10]:
+            # Menu labels treat a single underscore as a keyboard mnemonic.
+            item = Gio.MenuItem.new(os.path.basename(path).replace('_', '__'), None)
+            item.set_action_and_target_value('win.open_recent', GLib.Variant.new_string(path))
+            self.recent_menu.append_item(item)
+        if not self.recent_menu.get_n_items():
+            self.recent_menu.append(_("recent_menu_empty"), 'win.no_recent_files')  # no such action: shown disabled
+
+    def load_document(self, filepath, target_page=None, in_new_tab=None):
+        """Load document into active session or a new tab.
+
+        Without a ``target_page``, reading continues where it stopped last time.
+        """
         existing_session = self.get_session_by_path(filepath)
         if existing_session:
             self.set_active_session(existing_session)
-            if target_page != 0:
+            if target_page and self.doc:
                 self._load_page(target_page)
             return
 
+        active = self._active_session
         if in_new_tab is None:
-            in_new_tab = (self._active_session is not None and self._active_session.doc is not None)
+            in_new_tab = active is not None and active.doc is not None
+        # A tab that is still reading another file cannot be reused for this one.
+        in_new_tab = in_new_tab or bool(active is not None and active.loading)
 
         if in_new_tab:
-            new_session = self.create_session(filepath=filepath)
-            self.add_session(new_session, switch_to=True)
-            target_sess = new_session
+            target_sess = self.create_session(filepath=filepath)
+            target_sess.loading = True
+            self.add_session(target_sess, switch_to=True)
         else:
             if self.check_unsaved_changes():
                 return
@@ -2615,6 +2675,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 self._active_session = self.create_session(filepath=filepath)
                 self.sessions = [self._active_session]
             target_sess = self._active_session
+            target_sess.loading = True
             target_sess.pdf_path = filepath
             target_sess.original_file_path = filepath
             if hasattr(self, 'tab_view') and self.tab_view:
@@ -2622,9 +2683,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                     self._create_tab_for_session(target_sess)
             self._update_tab_title(target_sess)
 
-        self._record_recent_file(filepath)
-        self.status_label.set_text(_("loading").format(os.path.basename(filepath)))
-        GLib.idle_add(self._show_loading_state)
+        self._show_loading_state(target_sess)
 
         def _load_async():
             doc, error_msg = pdf_handler.load_pdf_document(filepath)
@@ -2634,85 +2693,104 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         thread.daemon = True
         thread.start()
 
-    def _show_loading_state(self):
-        """Show loading state."""
-        self.open_button.set_sensitive(False)
-        self.save_button.set_sensitive(False)
-        self.lookup_action("save_as").set_enabled(False)
-        for act_name in ("export_as", "export_docx", "export_txt"):
-            act = self.lookup_action(act_name)
-            if act:
-                act.set_enabled(False)
-        self.prev_button.set_sensitive(False)
-        self.next_button.set_sensitive(False)
-        self.font_combo.set_sensitive(False)
-        self.font_size_spin.set_sensitive(False)
-        self.color_button.set_sensitive(False)
-        self.select_tool_button.set_sensitive(False)
-        self.add_text_tool_button.set_sensitive(False)
-        if not any(s.doc is not None for s in self.sessions):
-            if hasattr(self, 'stack') and self.stack:
-                self.stack.set_visible_child_name("welcome")
+    def _show_loading_state(self, session):
+        """Name the file being opened; show a spinner when reading it takes a moment."""
+        text = _("loading").format(session.title)
+        self.status_label.set_text(text)
+        self.loading_label.set_text(text)
 
+        def show_spinner():
+            if session.loading and self._active_session is session:
+                self.loading_label.set_text(text)
+                self.stack.set_visible_child_name("loading")
+            return GLib.SOURCE_REMOVE
+        GLib.timeout_add(250, show_spinner)
 
-    def _finish_loading(self, doc, error_msg, filepath, target_page=0, target_session=None):
+    def _finish_loading(self, doc, error_msg, filepath, target_page=None, target_session=None):
         """Finalize document loading, set active session state, and start thumbnail generation."""
         sess = target_session or getattr(self, '_active_session', None)
+        if sess is None or sess not in self.sessions:
+            # The tab was closed while its file was still being read.
+            if doc is not None:
+                doc.close()
+            return
         if error_msg in ("password_required", "incorrect_password"):
             self._prompt_pdf_password(filepath, target_page, sess, error_msg == "incorrect_password")
             return
+        sess.loading = False
         if error_msg:
-            show_error_dialog(self, error_msg)
-            self.status_label.set_text(_("doc_load_failed"))
-            if len(self.sessions) > 1 and sess:
+            show_error_dialog(self, error_msg, _("doc_load_failed"))
+            if len(self.sessions) > 1:
                 self.remove_session(sess)
             else:
                 self.close_document()
-            self.open_button.set_sensitive(True)
-            self.select_tool_button.set_sensitive(True)
-            self.add_text_tool_button.set_sensitive(True)
-            self._update_ui_state()
+                self._update_tab_title(sess)
+            self.status_label.set_text(_("doc_load_failed"))
             return
-        elif doc and sess:
-            if target_page == 0:
-                remembered = session_memory.recall_position(filepath)
-                if remembered and 0 < remembered.get('page', 0) < doc.page_count:
-                    target_page = remembered['page']
-            session_memory.store_thumbnail(doc, filepath)
-            sess.doc = doc
-            sess.can_edit = getattr(doc, 'editor_can_edit', True)
-            sess.can_copy = getattr(doc, 'editor_can_copy', True)
-            sess.can_print = getattr(doc, 'editor_can_print', True)
-            if not sess.can_edit:
-                sess.view_mode = True
-            sess.is_repaired_file = getattr(doc, 'is_repaired', False)
-            sess.pdf_path = filepath
-            sess.original_file_path = filepath
-            sess.allow_incremental_save = True
-            sess.is_modified = False
-            sess.current_page_index = target_page
-            sess.fit_on_load = True
-            sess.fit_to_view = True
-            self._update_tab_title(sess)
+        if not doc:
+            return
 
-            if getattr(sess, 'is_repaired_file', False):
-                logger.debug(_("dbg_repaired_while_opening"))
-                from .dialogs import toast
-                toast(self, _("repaired_notice"), timeout=0, button_label=_("repaired_save_copy"),
-                      callback=lambda: self.on_save_as(None, None))
-            self._record_recent_file(filepath)
+        options = preferences.opening_options()
+        remembered = session_memory.recall_position(filepath) if options['resume'] else None
+        if not isinstance(remembered, dict):
+            remembered = {}
+        if target_page is None:
+            page = remembered.get('page', 0)
+            target_page = page if isinstance(page, int) and 0 <= page < doc.page_count else 0
+        target_page = max(0, min(target_page, doc.page_count - 1))
 
-            self.set_active_session(sess)
+        sess.doc = doc
+        sess.disk_stamp = getattr(doc, 'editor_source_stamp', None)
+        sess.can_edit = getattr(doc, 'editor_can_edit', True)
+        sess.can_copy = getattr(doc, 'editor_can_copy', True)
+        sess.can_print = getattr(doc, 'editor_can_print', True)
+        sess.view_mode = not (options['edit'] and sess.can_edit)
+        sess.is_repaired_file = getattr(doc, 'is_repaired', False)
+        sess.pdf_path = filepath
+        sess.original_file_path = filepath
+        sess.allow_incremental_save = True
+        sess.is_modified = False
+        sess.current_page_index = target_page
+        layout = remembered.get('mode')
+        sess.scroll_mode = layout if layout in preferences.LAYOUT_CHOICES else options['layout']
+        self._restore_zoom(sess, options, remembered)
+        self._update_tab_title(sess)
+        session_memory.store_thumbnail(doc, filepath)
+        self._record_recent_file(filepath)
 
-            self.target_page_after_load = target_page
+        if sess.is_repaired_file:
+            from .dialogs import toast
+            toast(self, _("repaired_notice"), timeout=0, button_label=_("repaired_save_copy"),
+                  callback=lambda: (self.set_active_session(sess), self.on_save_as(None, None)))
+
+        if self._active_session is sess:
+            self._show_editor()
             self._load_page(target_page)
-            self._schedule_fit_document(sess)
-            GLib.idle_add(self._load_thumbnails, sess)
-
-        self.open_button.set_sensitive(True)
-        self.select_tool_button.set_sensitive(True)
-        self.add_text_tool_button.set_sensitive(True)
+            if sess.fit_to_view:
+                self._schedule_fit_document(sess)
+            if self.stack.get_mapped():
+                self.pdf_view.grab_focus()
+        GLib.idle_add(self._load_thumbnails, sess)
         self._update_ui_state()
+
+    @staticmethod
+    def _restore_zoom(session, options, remembered):
+        """Zoom from last time when it was stored, else the one chosen in Preferences."""
+        fit, zoom = remembered.get('fit'), remembered.get('zoom')
+        if fit is None:  # never opened, or remembered by 0.5.0, which always fitted the width
+            fit = '' if options['zoom'] == 'actual' else options['zoom']
+            zoom = 1.0
+        session.fit_to_view = session.fit_on_load = fit in navigation.FIT_MODES
+        if session.fit_to_view:
+            session.fit_mode = fit
+        elif isinstance(zoom, (int, float)):
+            session.zoom_level = max(0.1, min(8.0, zoom))
+
+    def _show_editor(self):
+        """Leave the start screen."""
+        self._at_home = False
+        self.stack.set_visible_child_name("editor")
+        self.tab_bar.set_visible(True)
 
     def _prompt_pdf_password(self, filepath, target_page, session, incorrect=False):
         from .window_dialogs import _prompt_pdf_password as dialog
@@ -2726,6 +2804,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
         target_doc = sess.doc
         target_model = sess.pages_model
+        # Page operations restart this; an older run must not append its pages too.
+        run = sess._thumbnail_run = getattr(sess, '_thumbnail_run', 0) + 1
         if target_model is not None:
             target_model.remove_all()
         page_count = pdf_handler.get_page_count(target_doc)
@@ -2734,7 +2814,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
         thumb_iter = [0]
         def _load_next_thumb():
-            if sess.doc != target_doc:
+            if sess.doc != target_doc or sess._thumbnail_run != run:
                 return GLib.SOURCE_REMOVE
             if thumb_iter[0] < page_count:
                 index = thumb_iter[0]
@@ -2753,13 +2833,9 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                     if sess.pdf_path:
                         self.status_label.set_text(_("loaded").format(os.path.basename(sess.pdf_path)))
                     else:
-                        self.status_label.set_text(_("new_doc_loaded"))                
-                    if page_count > 0:
-                        target = getattr(self, 'target_page_after_load', 0)
-                        if target >= page_count: target = 0
-                        self._load_page(target)
-                    else:
-                        self._update_ui_state()
+                        self.status_label.set_text(_("new_doc_loaded"))
+                    self._sync_thumbnail_selection()
+                    self._update_ui_state()
                 return GLib.SOURCE_REMOVE
 
         GLib.idle_add(_load_next_thumb)
@@ -2781,7 +2857,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 current_h_scroll = h_adj.get_value()
 
         if not self.doc or not (0 <= page_index < pdf_handler.get_page_count(self.doc)):
-            print(f"Warning: Invalid attempt to load page {page_index}.")
+            logger.warning(f"Invalid attempt to load page {page_index}.")
             return
 
         self.commit_pending_format_change()
@@ -2841,14 +2917,14 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
             shapes, shapes_error = pdf_handler.extract_editable_shapes(self.doc, page_index)
             if shapes_error:
-                print(f"Warning: Could not extract shapes from page {page_index + 1}: {shapes_error}")
+                logger.warning(f"Could not extract shapes from page {page_index + 1}: {shapes_error}")
                 self.editable_shapes = []
             else:
                 self.editable_shapes = shapes
 
             strokes, strokes_error = pdf_handler.extract_editable_strokes(self.doc, page_index)
             if strokes_error:
-                print(f"Warning: Could not extract strokes from page {page_index + 1}: {strokes_error}")
+                logger.warning(f"Could not extract strokes from page {page_index + 1}: {strokes_error}")
                 self.editable_strokes = []
             else:
                 self.editable_strokes = strokes
@@ -2880,7 +2956,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 fallback_font = text_obj.font_fallback_used
                 break
         if fallback_font:
-            self.status_label.set_text(f"font cannot be determinated, using {fallback_font}")
+            self.status_label.set_text(_("font_substituted", fallback_font))
         
         if self.doc and extract_objects:
             pdf_handler.save_page_snapshot(self.doc, page_index)
@@ -2908,6 +2984,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self._active_session.original_file_path = None
             self._active_session.current_page_index = 0
             self._active_session.is_modified = False
+            self._active_session.loading = False
+            self._active_session.disk_stamp = None
             if self._active_session.pages_model:
                 self._active_session.pages_model.remove_all()
         self.temp_stroke = None
@@ -2918,31 +2996,19 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self._update_ui_state()
 
     def go_to_welcome(self):
-        """Navigate to welcome hub view."""
-        if hasattr(self, 'stack') and self.stack:
-            if self.stack.get_visible_child_name() == "welcome":
-                # Toggle back to editor if any document is open
-                if any(s.doc is not None for s in self.sessions):
-                    self.stack.set_visible_child_name("editor")
-                    if hasattr(self, 'tab_bar') and self.tab_bar:
-                        self.tab_bar.set_visible(True)
-                    if self._active_session:
-                        self.set_title(f"{constants.APP_NAME} - {self._active_session.display_title}")
-                    return
-
-        if self.check_unsaved_changes():
+        """Show the start screen, or return to the open document. Documents stay open."""
+        if self._at_home and any(s.doc is not None for s in self.sessions):
+            self._show_editor()
+            self._update_ui_state()
             return
-
-        old_welcome = self.stack.get_child_by_name("welcome")
-        if old_welcome:
-            self.stack.remove(old_welcome)
-        new_welcome = WelcomeView(parent_window=self)
-        self.stack.add_named(new_welcome, "welcome")
-
+        if getattr(self, 'inline_editor_widget', None) is not None:
+            self._apply_and_hide_editor(force_apply=True)
+        self._at_home = True
+        self.welcome_view.refresh_recent_files()
         self.stack.set_visible_child_name("welcome")
-        if hasattr(self, 'tab_bar') and self.tab_bar:
-            self.tab_bar.set_visible(False)
-        self.set_title(constants.APP_NAME)
+        self.tab_bar.set_visible(False)
+        self._hide_search()
+        self._update_ui_state()
 
     def on_close_tab(self, action=None, param=None):
         """Close the currently active tab or document."""
@@ -2955,6 +3021,13 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             return
         self.close_document()
 
+    def set_sidebar_visible(self, visible):
+        self.sidebar_box.set_visible(visible)
+        if visible:
+            self.toggle_sidebar_button.add_css_class("active")
+        else:
+            self.toggle_sidebar_button.remove_css_class("active")
+
     def on_next_tab(self, action=None, param=None):
         """Switch to next document tab."""
         if hasattr(self, 'tab_view') and self.tab_view and self.tab_view.get_n_pages() > 1:
@@ -2966,43 +3039,70 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self.tab_view.select_previous_page()
 
     def save_document(self, save_path, incremental=False):
-        """Save document."""
+        """Save the active document; True only when it was written to ``save_path``."""
         if not self.doc or self.is_saving:
-            return
-        if hasattr(self,'form_tools') and not self.form_tools.save_values():return
+            return False
+        session = self._active_session
+        if hasattr(self,'form_tools') and not self.form_tools.save_values():
+            return False
+        other = self.get_session_by_path(save_path)
+        if other is not None and other is not session:
+            show_error_dialog(self, _("save_open_elsewhere"), _("save_failed_title"))
+            return False
+        if not self._confirm_changed_on_disk(session, save_path):
+            return False
         if not incremental:
             from .features.protect_ui import confirm_signed_save
             choice = confirm_signed_save(self, save_path)
             if choice is None:
-                return
+                return False
             incremental = choice == 'incremental'
-        page_to_restore = self.current_page_index
         self.is_saving = True
-        self.status_label.set_text(_("saving").format(os.path.basename(save_path)))
-        if self.inline_editor_widget is not None:
-            self._apply_and_hide_editor(force_apply=True)
+        try:
+            self.status_label.set_text(_("saving").format(os.path.basename(save_path)))
+            if self.inline_editor_widget is not None:
+                self._apply_and_hide_editor(force_apply=True)
+            success, error_msg = pdf_handler.save_document(self.doc, save_path, incremental=incremental)
+        finally:
+            self.is_saving = False
 
-        success, error_msg = pdf_handler.save_document(self.doc, save_path, incremental=incremental)
-        self.is_saving = False
-        
         if success:
-            logger.debug(_("dbg_save_success", save_path))
-            if hasattr(self, 'recovery') and self._active_session:
-                self.recovery.discard(self._active_session)
+            if hasattr(self, 'recovery'):
+                self.recovery.discard(session)
             session_memory.store_thumbnail(self.doc, save_path)
-            self.document_modified = False 
-            if self._active_session:
-                self._active_session.pdf_path = save_path
-                self._active_session.original_file_path = save_path
-                self._update_tab_title(self._active_session)
-                self.set_title(f"{constants.APP_NAME} - {self._active_session.display_title}")
-            self.load_document(save_path, target_page=page_to_restore, in_new_tab=False)
+            session.pdf_path = save_path
+            session.original_file_path = save_path
+            session.disk_stamp = paths.file_stamp(save_path)
+            self.document_modified = False
+            self._update_tab_title(session)
+            self._record_recent_file(save_path)
+            self._load_page(self.current_page_index, preserve_scroll=True)
             self.status_label.set_text(_("saved").format(os.path.basename(save_path)))
         else:
-            show_error_dialog(self, _("err_pdf_save", error_msg))
             self.status_label.set_text(_("save_failed"))
+            self._report_save_failure(save_path, error_msg)
 
         self._update_ui_state()
+        return bool(success)
+
+    def _confirm_changed_on_disk(self, session, save_path):
+        """Ask before replacing changes another program made to the open file."""
+        if session.disk_stamp is None or session.pdf_path != save_path:
+            return True
+        current = paths.file_stamp(save_path)
+        if current is None or current == session.disk_stamp:
+            return True
+        from .dialogs import ask
+        return ask(self, _("changed_on_disk_title"), _("changed_on_disk_body", os.path.basename(save_path)),
+                   [('cancel', _("btn_cancel"), None), ('replace', _("changed_on_disk_overwrite"), 'destructive')],
+                   default='cancel') == 'replace'
+
+    def _report_save_failure(self, save_path, error):
+        from .dialogs import alert
+        alert(self, _("save_failed_title"), _("save_failed_body", os.path.basename(save_path), error),
+              [('close', _("btn_close"), None), ('elsewhere', _("save_failed_elsewhere"), 'suggested')],
+              default='elsewhere', close='close',
+              callback=lambda response: response == 'elsewhere' and self.on_save_as(None, None))
 
     def _on_canvas_scrolled(self, adjustment):
         # Region-rendered pages only hold the tiles around the old viewport.
@@ -3023,7 +3123,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
     def draw_pdf_page(self, area, cr, width, height):
         """Draw PDF page."""
         if not self.doc or self.current_pdf_page_width <= 0:
-            cr.set_source_rgb(0.42, 0.42, 0.42)
+            cr.set_source_rgb(*theme.canvas_rgb())
             cr.paint()
             return
 
@@ -3032,14 +3132,9 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         page_offset_x = max(0, (width - page_w) / 2.0)
         page_offset_y = max(0, (height - page_h) / 2.0)
 
-        cr.set_source_rgb(0.42, 0.42, 0.42)
+        cr.set_source_rgb(*theme.canvas_rgb())
         cr.paint()
-
-        cr.save()
-        cr.set_source_rgba(0, 0, 0, 0.15)
-        cr.rectangle(page_offset_x + 4.0, page_offset_y + 4.0, page_w, page_h)
-        cr.fill()
-        cr.restore()
+        theme.draw_page_shadow(cr, page_offset_x, page_offset_y, page_w, page_h)
 
         cr.save()
         cr.translate(page_offset_x, page_offset_y)
@@ -4065,35 +4160,104 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
         def on_open_finish(file):
             if file:
-                image_path = file.get_path()
-                try:
-                    with open(image_path, 'rb') as f:
-                        image_bytes = f.read()
-
-                    pixbuf = GdkPixbuf.Pixbuf.new_from_file(image_path)
-                    img_w, img_h = pixbuf.get_width(), pixbuf.get_height()
-
-                    target_w = 150.0
-                    target_h = (img_h / img_w) * target_w if img_w > 0 else 150.0
-                    unrot_x, unrot_y = self._visual_to_unrotated_page_coords(page_x_unzoomed, page_y_unzoomed)
-                    rect = (unrot_x, unrot_y,
-                            unrot_x + target_w, unrot_y + target_h)
-
-                    new_image_obj = EditableImage(
-                        bbox=rect,
-                        page_number=self.current_page_index,
-                        xref=None,
-                        image_bytes=image_bytes
-                    )
-
-                    command = AddObjectCommand(self, new_image_obj)
-                    command.execute()
-                    self.undo_manager.add_command(command)
-
-                except Exception as e:
-                    show_error_dialog(self, _("image_add_error", e), _("image_error_title"))
+                self._insert_image_file(file.get_path(), page_x_unzoomed, page_y_unzoomed)
 
         show_open_file_dialog(self, _("image_select_title"), filters=[filter_img], callback=on_open_finish)
+
+    def _insert_image_file(self, image_path, page_x, page_y):
+        try:
+            data = Path(image_path).read_bytes()
+        except (OSError, TypeError) as error:
+            show_error_dialog(self, _("image_add_error", error), _("image_error_title"))
+            return
+        self._insert_image(data, page_x, page_y)
+
+    def _insert_image(self, image_bytes, page_x, page_y):
+        """Add an image to the current page with its top left corner at a visual page position."""
+        try:
+            loader = GdkPixbuf.PixbufLoader()
+            loader.write(image_bytes)
+            loader.close()
+            pixbuf = loader.get_pixbuf()
+            width = 150.0
+            height = width * pixbuf.get_height() / max(1, pixbuf.get_width())
+            x, y = self._visual_to_unrotated_page_coords(page_x, page_y)
+            image = EditableImage(bbox=(x, y, x + width, y + height), page_number=self.current_page_index,
+                                  xref=None, image_bytes=image_bytes)
+            command = AddObjectCommand(self, image)
+            command.execute()
+            self.undo_manager.add_command(command)
+            self._update_ui_state()
+            self.pdf_view.queue_draw()
+        except Exception as error:
+            show_error_dialog(self, _("image_add_error", error), _("image_error_title"))
+
+    # -- clipboard -------------------------------------------------------------
+    def _paste_position(self):
+        """Visual page position for pasted content: the pointer, else the middle of the visible page."""
+        width, height = self.current_pdf_page_width, self.current_pdf_page_height
+        left = max(0, (self.pdf_view.get_width() - width) / 2)
+        top = max(0, (self.pdf_view.get_height() - height) / 2)
+        x0, y0, x1, y1 = self._visible_page_pixels(left, top) or (0, 0, width, height)
+        x1, y1 = min(x1, width), min(y1, height)
+        x, y = (x0 + x1) / 2, (y0 + y1) / 2
+        if self._last_pointer_pos:
+            pointer_x, pointer_y = self._last_pointer_pos[0] - left, self._last_pointer_pos[1] - top
+            if x0 <= pointer_x <= x1 and y0 <= pointer_y <= y1:
+                x, y = pointer_x, pointer_y
+        return x / self.zoom_level, y / self.zoom_level
+
+    def paste_clipboard(self):
+        """Paste text or an image from the clipboard onto the current page."""
+        if not self.features.editable():
+            return False
+        doc, page_index = self.doc, self.current_page_index
+        clipboard = self.get_clipboard()
+        formats = clipboard.get_formats()
+
+        def insert(finish, add):
+            def received(source, result):
+                try:
+                    content = finish(source, result)
+                except GLib.Error as error:
+                    logger.warning("Could not read the clipboard: %s", error)
+                    content = None
+                if not content:
+                    self.status_label.set_text(_("paste_nothing"))
+                elif self.doc is doc and self.current_page_index == page_index and self.features.editable():
+                    add(content)
+            return received
+
+        if formats.contain_gtype(GObject.TYPE_STRING):
+            def add_text(text):
+                self._create_text_from_paste(*self._visual_to_unrotated_page_coords(*self._paste_position()), text)
+            clipboard.read_text_async(None, insert(lambda c, r: c.read_text_finish(r), add_text))
+        elif formats.contain_gtype(Gdk.Texture):
+            def add_image(texture):
+                self._insert_image(texture.save_to_png_bytes().get_data(), *self._paste_position())
+            clipboard.read_texture_async(None, insert(lambda c, r: c.read_texture_finish(r), add_image))
+        else:
+            self.status_label.set_text(_("paste_nothing"))
+        return True
+
+    def copy_selection(self):
+        """Copy the selected text or image; False when nothing suitable is selected."""
+        if not getattr(self._active_session, 'can_copy', True):
+            return False
+        if self.selected_text:
+            word = self.selected_word if self.word_selection_mode else None
+            self.get_clipboard().set(word or self.selected_text.text)
+            return True
+        if self.selected_image and self.selected_image.image_bytes:
+            try:
+                texture = Gdk.Texture.new_from_bytes(GLib.Bytes.new(self.selected_image.image_bytes))
+            except GLib.Error as error:
+                logger.warning("Could not copy the image: %s", error)
+                return False
+            # As a plain Gdk.Texture: GTK offers no image formats for its subclasses.
+            self.get_clipboard().set_content(Gdk.ContentProvider.new_for_value(GObject.Value(Gdk.Texture, texture)))
+            return True
+        return False
 
     def _update_text_format_controls(self, text_obj):
         """Update text format controls."""
@@ -4181,7 +4345,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                             break
                 
                 if active_font_index == -1:
-                    print(f"Warning: Normalized font '{normalized_target_family_base}' from selected text not directly in combo. Trying partial on original names.")
+                    logger.warning(f"Normalized font '{normalized_target_family_base}' from selected text not directly in combo. Trying partial on original names.")
                     for i, row in enumerate(model):
                         combo_family_key = row[1]
                         if target_family_base and combo_family_key and target_family_base.lower() in combo_family_key.lower():
@@ -4192,7 +4356,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                             break
                     if active_font_index == -1 and len(model) > 0:
                          active_font_index = 0 
-                         print(f"Warning: No good match for '{target_family_base}' even with normalization/partial, defaulting combo to index 0.")
+                         logger.warning(f"No good match for '{target_family_base}' even with normalization/partial, defaulting combo to index 0.")
 
 
             if active_font_index != -1 and active_font_index < len(self.font_store):
@@ -4485,7 +4649,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 if 'preview' in locals():
                     pdf_handler.release_page_snapshots(preview)
                     preview.close()
-                print(f"Inline edit preview unavailable: {error}")
+                logger.warning(f"Inline edit preview unavailable: {error}")
 
         frame = Gtk.Frame()
         frame.add_css_class("inline-editor-frame")
@@ -4694,48 +4858,70 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         """Commit pending changes and dismiss inline text editor."""
         self._commit_inline_edit()
 
+    def _may_discard(self, session, saved=None):
+        """Ask about unsaved changes. True when the document can be closed right away.
+
+        An untitled document first needs a file name, which is asked for without
+        blocking: this returns False and ``saved`` runs once the file was written.
+        Declining to save does not alter the document, so a later Cancel loses nothing.
+        """
+        if session != self._active_session:
+            self.set_active_session(session)
+        response = show_save_changes_dialog(self, session.title)
+        if response == Gtk.ResponseType.ACCEPT:
+            if session.pdf_path:
+                return self.save_document(session.pdf_path)
+            self.on_save_as(None, None, on_saved=saved)
+            return False
+        return response == Gtk.ResponseType.REJECT
+
     def check_unsaved_changes(self, session: Optional[DocumentSession] = None):
         """Prompt user to save pending modifications. Returns True if cancelled."""
         target_session = session or getattr(self, '_active_session', None)
         if not target_session or not target_session.is_modified:
             return False
-
-        if target_session != self._active_session:
-            self.set_active_session(target_session)
-
-        response = show_save_changes_dialog(self)
-        
-        if response == Gtk.ResponseType.ACCEPT:
-            if target_session.pdf_path:
-                self.save_document(target_session.pdf_path, incremental=False)
-                return False
-            else:
-                self.on_save_as(None, None)
-                return target_session.is_modified
-        elif response == Gtk.ResponseType.REJECT:
-            logger.debug(_("dbg_discarding_unsaved"))
-            target_session.is_modified = False
-            return False
-        else:
+        if not self._may_discard(target_session):
             return True
-
+        target_session.is_modified = False
         return False
+
+    @staticmethod
+    def _dropped_paths(value):
+        """Local paths of dropped files."""
+        files = value.get_files() if isinstance(value, Gdk.FileList) else [value]
+        return [f.get_path() for f in files if isinstance(f, Gio.File) and f.get_path()]
 
     def on_drop(self, drop_target, value, x, y):
-        """Handle drag-and-drop of PDF documents into the main viewer."""
-        if isinstance(value, Gio.File):
-            filepath = value.get_path()
-            if filepath and filepath.lower().endswith('.pdf'):
-                if self.doc:
-                    self._offer_merge_or_open(filepath)
-                else:
-                    GLib.idle_add(self.load_document, filepath)
+        """Open dropped files, insert an image into the page, or offer to add a PDF's pages."""
+        dropped = self._dropped_paths(value)
+        if not dropped:
+            return False
+        if len(dropped) == 1 and self.features.editable():
+            path = dropped[0]
+            if path.lower().endswith('.pdf'):
+                self._offer_merge_or_open(path)
                 return True
-            from .ops.convert import is_convertible
-            if filepath and is_convertible(filepath):
-                GLib.idle_add(self.open_path, filepath)
+            point = self._page_point_at(x, y)
+            if point and path.lower().endswith(IMAGE_EXTENSIONS):
+                self._insert_image_file(path, *point)
                 return True
-        return False
+        GLib.idle_add(self.open_paths, dropped)
+        return True
+
+    def _page_point_at(self, x, y):
+        """Page position under window coordinates, or None outside the visible page."""
+        if self._at_home or not self.doc or not self.pdf_view.get_mapped():
+            return None
+        ok, area = self.pdf_scroll.compute_bounds(self)
+        found, point = self.compute_point(self.pdf_view, Graphene.Point().init(x, y))
+        if not ok or not found or not area.contains_point(Graphene.Point().init(x, y)):
+            return None
+        left = max(0, (self.pdf_view.get_width() - self.current_pdf_page_width) / 2)
+        top = max(0, (self.pdf_view.get_height() - self.current_pdf_page_height) / 2)
+        if not (0 <= point.x - left <= self.current_pdf_page_width
+                and 0 <= point.y - top <= self.current_pdf_page_height):
+            return None
+        return (point.x - left) / self.zoom_level, (point.y - top) / self.zoom_level
 
     def _offer_merge_or_open(self, filepath):
         from .window_dialogs import _offer_merge_or_open as dialog
@@ -4760,18 +4946,16 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             show_error_dialog(self, message, _("err_merge_title"))
 
     def on_thumbnail_drop(self, drop_target, value, x, y):
-        """Handle drag-and-drop of a PDF onto the thumbnail sidebar to append pages."""
-        if isinstance(value, Gio.File):
-            filepath = value.get_path()
-            if filepath and filepath.lower().endswith('.pdf'):
-                insert_position = pdf_handler.get_page_count(self.doc)
-                self._merge_pdf_at_position(filepath, insert_position)
-                return True
-
-        return False
+        """Append the pages of PDFs dropped on the page list."""
+        dropped = [path for path in self._dropped_paths(value) if path.lower().endswith('.pdf')]
+        if not dropped or not self.features.editable():
+            return False  # the window opens the files instead
+        for path in dropped:
+            self._merge_pdf_at_position(path, pdf_handler.get_page_count(self.doc))
+        return True
 
     def on_open_clicked(self, button=None):
-        """Prompt open file dialog to load an existing PDF into active or new tab."""
+        """Choose one or more files; each opens in its own tab."""
         filter_pdf = Gtk.FileFilter(name=_("filter_pdf"))
         filter_pdf.add_pattern("*.pdf")
         filter_pdf.add_mime_type("application/pdf")
@@ -4784,26 +4968,24 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             filter_supported.add_pattern(f"*.{extension}")
             filter_supported.add_pattern(f"*.{extension.upper()}")
 
-        def on_open_finish(file):
-            if file:
-                GLib.idle_add(self.open_path, file.get_path())
+        from .dialogs import choose_files
+        choose_files(self, _("open_pdf_title"), [filter_supported, filter_pdf, filter_all], multiple=True,
+                     callback=lambda chosen: GLib.idle_add(self.open_paths, chosen))
 
-        show_open_file_dialog(
-            self,
-            _("open_pdf_title"),
-            filters=[filter_supported, filter_pdf, filter_all],
-            default_filter=filter_supported,
-            callback=on_open_finish
-        )
+    def open_paths(self, filepaths, page=None):
+        """Open several files, each in its own tab."""
+        for filepath in filepaths:
+            self.open_path(filepath, page)
+        return GLib.SOURCE_REMOVE
 
-    def open_path(self, filepath):
+    def open_path(self, filepath, page=None):
         """Open a PDF, or convert another supported format into a new unsaved tab."""
         from .ops.convert import is_convertible
         if filepath and not filepath.lower().endswith('.pdf') and is_convertible(filepath):
             from .features.convert_ui import open_converted
             open_converted(self.features, [filepath])
         else:
-            self.load_document(filepath)
+            self.load_document(filepath, page)
         return False
 
     def on_save_clicked(self, button):
@@ -4816,8 +4998,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         else:
             self.on_save_as(None, None)
 
-    def on_save_as(self, action, param):
-        """Prompt save file dialog to write PDF to a new destination."""
+    def on_save_as(self, action, param, on_saved=None):
+        """Prompt for a new destination; ``on_saved`` runs only after the file was written."""
         self.commit_pending_format_change()
         if not self.doc: return
 
@@ -4827,11 +5009,21 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         filter_pdf.add_pattern("*.pdf")
         filter_pdf.add_mime_type("application/pdf")
 
+        session = self._active_session
+
         def on_save_finish(file):
-            if file:
-                path = file.get_path()
-                if not path.lower().endswith('.pdf'): path += '.pdf'
-                self.save_document(path, incremental=False)
+            if not file or session not in self.sessions:
+                return
+            path = file.get_path()
+            if not path:
+                show_error_dialog(self, _("err_not_local"), _("save_failed_title"))
+                return
+            if not path.lower().endswith('.pdf'):
+                path += '.pdf'
+            # The dialog does not block: another tab may be active by now.
+            self.set_active_session(session)
+            if self.save_document(path) and on_saved:
+                on_saved()
 
         show_save_file_dialog(
             self,
@@ -4868,7 +5060,9 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 return
             success, error = pdf_handler.save_page_as_pdf(doc, page_index, path)
             if success:
-                self.status_label.set_text(_("status_page_pdf_saved", page_index + 1, os.path.basename(path)))
+                text = _("status_page_pdf_saved", page_index + 1, os.path.basename(path))
+                self.status_label.set_text(text)
+                desktop.saved_toast(self, text, path)
             else:
                 show_error_dialog(self, error, _("menu_save_page_pdf"))
 
@@ -5237,7 +5431,9 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         """Handle export completion on the main GTK thread."""
         try:
             if success:
-                self.status_label.set_text(_("status_exported", format_name, os.path.basename(output_path)))
+                text = _("status_exported", format_name, os.path.basename(output_path))
+                self.status_label.set_text(text)
+                desktop.saved_toast(self, text, output_path)
                 if format_name.lower() == "pdf":
                     self._update_ui_state()
             else:
@@ -5433,7 +5629,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 encoded[line.start_index:line.start_index+line.length].decode('utf-8')
                 for line in layout.get_lines_readonly())
 
-    def _set_zoom(self, new_zoom, focal_point=None, preserve_fit=False):
+    def _set_zoom(self, new_zoom, focal_point=None, preserve_fit=False, to_top=False):
         """Set zoom level smoothly with focal point anchoring, without reloading page."""
         if not self.doc or not (0 <= self.current_page_index < pdf_handler.get_page_count(self.doc)):
             return
@@ -5450,7 +5646,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             return
         old_zoom = self.zoom_level
         self.zoom_level = clamped_zoom
-        self.zoom_label.set_text(f"{int(self.zoom_level * 100)}%")
+        self.zoom_label.set_text(f"{round(self.zoom_level * 100)}%")
 
         page = self.doc.load_page(self.current_page_index)
         new_page_w = int(page.rect.width * self.zoom_level)
@@ -5507,6 +5703,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
         new_scroll_x = new_focus_x - vp_x
         new_scroll_y = new_focus_y - vp_y
+        if to_top:
+            new_scroll_x = new_scroll_y = 0
 
         def _apply_scroll():
             if h_adj:
@@ -5530,7 +5728,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 self._schedule_fit_document(session)
 
     def _schedule_fit_document(self,session):
-        """Fit a newly loaded page to the canvas width once the canvas has its allocation."""
+        """Fit the page to the canvas once the canvas has its allocation."""
         if getattr(self,'_fit_session',None) is session:
             return
         self._fit_session=session
@@ -5548,14 +5746,16 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             allocations+=1
             if allocations<2:
                 return GLib.SOURCE_CONTINUE
-            page=session.doc[session.current_page_index]
-            # Fit the page width; long pages scroll vertically.
-            zoom=(width-32)/page.rect.width
+            zoom=navigation.fit_zoom(session,width,height)
             session._fit_viewport=(width,height)
-            self._set_zoom(zoom,preserve_fit=True)
+            # Resizing the window keeps the reading position when fitted to the width.
+            to_top=session.fit_on_load or session.fit_mode!='width'
+            self._set_zoom(zoom,preserve_fit=True,to_top=to_top)
             session.fit_on_load=False
             if self._fit_session is session:
                 self._fit_session=None
+            if not to_top:
+                return GLib.SOURCE_REMOVE
             self.pdf_scroll.get_hadjustment().set_value(0)
             if self.continuous_view.enabled:
                 self.continuous_view.goto(session.current_page_index)
@@ -5746,7 +5946,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         )
 
         if not confirmed:
-            self.status_label.set_text("Sayfa silme iptal edildi.")
+            self.status_label.set_text(_("delete_page_cancelled"))
             return
 
         success, message = self._change_pages(
@@ -6563,6 +6763,19 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                     return True
                 return False
 
+        if ctrl and keyval in ZOOM_KEYS:
+            pointer = getattr(self, '_last_pointer_pos', None)
+            step = ZOOM_KEYS[keyval]
+            if step > 0:
+                self.on_zoom_in(focal_point=pointer)
+            elif step < 0:
+                self.on_zoom_out(focal_point=pointer)
+            else:
+                self._set_zoom(1.0, focal_point=pointer)
+            return True
+        if self.navigation.handle_key(keyval, state):
+            return True
+
         if self.view_mode:
             if not ctrl and keyval in (Gdk.KEY_s, Gdk.KEY_S, Gdk.KEY_m, Gdk.KEY_M):
                 self.on_tool_selected(None, 'drag' if keyval in (Gdk.KEY_m, Gdk.KEY_M) else 'select')
@@ -6658,7 +6871,13 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                  self.pdf_view.queue_draw()
                  self._update_ui_state()
                  return True
-            elif self.tool_mode in ("add_text", "pen", "highlighter", "signature", "erase_highlight"):
+            elif self.selected_image or self.selected_shape:
+                 self.selected_image = None
+                 self.selected_shape = None
+                 self.pdf_view.queue_draw()
+                 self._update_ui_state()
+                 return True
+            elif self.tool_mode in ESCAPE_TOOLS:
                  self.on_tool_selected(None, "select")
                  return True
 
@@ -6684,16 +6903,11 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         elif ctrl and keyval in (Gdk.KEY_s, Gdk.KEY_S):
             self.on_save_clicked(None)
             return True
-        elif ctrl and keyval in (Gdk.KEY_plus, Gdk.KEY_equal, Gdk.KEY_KP_Add):
-            self.on_zoom_in(focal_point=getattr(self, '_last_pointer_pos', None))
+        elif ctrl and keyval in (Gdk.KEY_v, Gdk.KEY_V) and self.inline_editor_widget is None:
+            return self.paste_clipboard()
+        elif (ctrl and keyval in (Gdk.KEY_c, Gdk.KEY_C) and self.inline_editor_widget is None
+                and self.copy_selection()):
             return True
-        elif ctrl and keyval in (Gdk.KEY_minus, Gdk.KEY_KP_Subtract):
-            self.on_zoom_out(focal_point=getattr(self, '_last_pointer_pos', None))
-            return True
-        elif ctrl and keyval in (Gdk.KEY_0, Gdk.KEY_KP_0):
-            self._set_zoom(1.0, focal_point=getattr(self, '_last_pointer_pos', None))
-            return True
-
         elif ctrl and keyval in (Gdk.KEY_bracketright, Gdk.KEY_bracketleft) and not self.view_mode:
             target = self.selected_text or self.selected_image or self.selected_shape or getattr(self, 'selected_stroke', None)
             if target and self.inline_editor_widget is None:
@@ -6715,19 +6929,6 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             if obj_to_delete and not (self.inline_editor_widget is not None):
                 self._handle_delete_with_confirmation(obj_to_delete, "delete_confirm_title")
                 return True
-            elif self.selected_image:
-                confirm = show_confirm_dialog(self, _("image_delete_confirm_msg"), _("image_delete_confirm_title"))
-                if confirm:
-                    self.status_label.set_text("Resim siliniyor...")
-                    success, error_msg = pdf_handler.delete_image_from_page(self.doc, self.selected_image)
-                    if success:
-                        self.document_modified = True
-                        self._load_page(self.current_page_index)
-                        self.status_label.set_text("Resim silindi.")
-                    else:
-                        show_error_dialog(self, _("err_image_delete_msg", error_msg), _("err_image_delete_title"))
-                    self.selected_image = None
-                    self._update_ui_state()
         # Arrow key nudge movement (1pt normal / 10pt with Shift) for selected objects
         group = getattr(self, 'selected_table', None)
         if (isinstance(group, ObjectGroup) and self.inline_editor_widget is None and not self.view_mode
@@ -7829,10 +8030,10 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 self._refresh_thumbnail(self.current_page_index)
                 self.pdf_view.queue_draw()
                 self._update_ui_state()
-                self.status_label.set_text(f"Added emoji stamp: {symbol}")
+                self.status_label.set_text(_("emoji_added", symbol))
                 return
             except Exception as e:
-                print(f"Error creating emoji stamp: {e}")
+                logger.warning(f"Creating emoji stamp: {e}")
 
         display = Gdk.Display.get_default()
         if display:
@@ -7879,7 +8080,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                         GLib.idle_add(self._sync_thumbnail_selection)
                         break
         except Exception as e:
-            print(f"Warning: Could not refresh thumbnail for page {page_index + 1}: {e}")
+            logger.warning(f"Could not refresh thumbnail for page {page_index + 1}: {e}")
     
     def commit_pending_format_change(self):
         """Record pending text/shape style modifications into undo history."""
@@ -7921,20 +8122,30 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         names = '\n'.join(f"• {entry.get('title') or 'Untitled'}" for entry in entries[:8])
 
         def answer(response):
-            if response == 'recover':
-                import pymupdf as fitz
-                for entry in entries:
-                    try:
-                        doc = fitz.open(entry['recovery_file'])
-                    except Exception as error:
-                        logger.warning('Could not open recovery file: %s', error)
-                        continue
-                    stem = os.path.splitext(entry.get('title') or 'document')[0]
-                    self.open_generated_document(doc, suggested_name=f'{stem} (recovered).pdf')
-                    self._active_session.recovered_from = entry.get('original')
-            if response in ('recover', 'discard'):
+            if response == 'discard':
                 for entry in entries:
                     session_memory.discard_recovery(entry)
+            if response != 'recover':
+                return
+            failed = []
+            for entry in entries:
+                try:
+                    doc = fitz.open(entry['recovery_file'])
+                    if not doc.page_count:
+                        raise ValueError('no pages')
+                except Exception as error:
+                    logger.warning('Could not open recovery file: %s', error)
+                    failed.append(entry['recovery_file'])
+                    continue
+                stem = os.path.splitext(entry.get('title') or 'document')[0]
+                session = self.open_generated_document(doc, suggested_name=f'{stem} (recovered).pdf')
+                session.recovered_from = entry.get('original')
+                # Replace the old copy with one owned by this run before deleting it.
+                if self.recovery.snapshot(session, wait=True):
+                    session_memory.discard_recovery(entry)
+            if failed:
+                from .dialogs import message
+                message(self, _("recovery_title"), _("recovery_failed", '\n'.join(failed)))
         alert(self, _("recovery_title"), _("recovery_body", names),
               [('later', _("recovery_later"), None), ('discard', _("recovery_discard"), 'destructive'),
                ('recover', _("recovery_recover"), 'suggested')], 'recover', 'later', answer)
@@ -7979,12 +8190,29 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
     def do_close_request(self):
         """Prompt to save unsaved changes in all open tabs before closing the window."""
-        modified_sessions = [s for s in self.sessions if s and s.is_modified and s.doc is not None]
-        for s in modified_sessions:
-            if self.check_unsaved_changes(s):
-                return True
-        for s in list(self.sessions):
-            self.remove_session(s)
+        if self._closing:
+            return True  # a question from an earlier request is still open
+        self._closing = True
+        try:
+            declined, self._close_declined = self._close_declined, set()
+            for session in list(self.sessions):
+                if not session.is_modified or session.doc is None or session.session_id in declined:
+                    continue
+
+                def resume(answered=declined):
+                    self._close_declined = answered
+                    self.close()
+                if not self._may_discard(session, resume):
+                    return True
+                declined.add(session.session_id)
+            if desktop.is_real_app(self):
+                desktop.remember_window(self)
+            self.recovery.stop()
+            for session in list(self.sessions):
+                self.remove_session(session)
+            self.logout_guard.sync()
+        finally:
+            self._closing = False
         return False
 
     def on_stroke_width_scroll(self, controller, dx, dy):
@@ -8867,4 +9095,4 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self.pdf_view.queue_draw()
             
         except Exception as e:
-            print(f"Error creating text from paste: {e}")
+            logger.warning(f"Creating text from paste: {e}")

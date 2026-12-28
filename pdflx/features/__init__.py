@@ -11,6 +11,7 @@ from gi.repository import Gio, GLib
 
 from ..i18n import _
 from .. import pdf_handler
+from ..desktop import saved_toast
 from ..dialogs import toast, choose_save, write_file_atomic, pdf_filter, message
 from ..ops.common import OperationError, document_bytes, mark_new_document
 
@@ -129,11 +130,12 @@ class FeatureController:
             action.connect('activate', lambda _a, _p, handler=handler: self._run(handler))
             window.add_action(action)
             self.rules[name] = rule
+        from ..i18n import get_setting, set_setting
+        pdf_handler.set_reader_mode(get_setting('reader_mode', 'normal'))
         mode = Gio.SimpleAction.new_stateful('reader_mode', GLib.VariantType.new('s'),
                                              GLib.Variant.new_string(pdf_handler.get_reader_mode()))
         mode.connect('change-state', self._on_reader_mode)
         window.add_action(mode)
-        from ..i18n import get_setting, set_setting
         scripts = Gio.SimpleAction.new_stateful('form_scripts', None,
                                                 GLib.Variant.new_boolean(bool(get_setting('form_scripts', True))))
 
@@ -242,7 +244,7 @@ class FeatureController:
                 return
             try:
                 write_file_atomic(path, data)
-                toast(self.window, done_text or _('saved_to', os.path.basename(path)))
+                saved_toast(self.window, done_text or _('saved_to', os.path.basename(path)), path)
             except OSError as error:
                 message(self.window, _('err_title'), str(error))
         choose_save(self.window, _('save_as_title'), initial_name, filters, chosen)
@@ -305,6 +307,8 @@ class FeatureController:
     def _on_reader_mode(self, action, value):
         action.set_state(value)
         pdf_handler.set_reader_mode(value.get_string())
+        from ..i18n import set_setting
+        set_setting('reader_mode', value.get_string())
         w = self.window
         if w.doc:
             w._load_page(w.current_page_index, preserve_scroll=True, reload_objects=False)
@@ -367,7 +371,8 @@ class FeatureController:
             (_('menu_extract_images'), 'extract_images'), (_('menu_extract_tables'), 'extract_tables'),
             (_('menu_export_tables'), 'export_tables')))
         export.append_section(None, _section((_('menu_save_incremental'), 'save_incremental')))
-        saving = _section((_('menu_save_as'), 'save_as'), (_('print_tip').rsplit(' (', 1)[0], 'print'))
+        saving = _section((_('menu_save_as'), 'save_as'), (_('print_tip').rsplit(' (', 1)[0], 'print'),
+                          (_('menu_show_in_folder'), 'show_in_folder'))
         saving.append_submenu(_('menu_export'), export)
         menu.append_section(None, saving)
 
@@ -425,13 +430,9 @@ class FeatureController:
                                            (_('menu_side_viewer'), 'side_viewer'),
                                            (_('menu_measure'), 'measure'),
                                            (_('menu_measure_settings'), 'measure_settings')))
-        prefs = Gio.Menu()
-        prefs.append(_('menu_confirm_delete'), 'win.confirm_delete')
-        prefs.append(_('menu_form_scripts'), 'win.form_scripts')
-        prefs.append(_('ai_settings') + '…', 'win.ai_settings')
         settings = Gio.Menu()
         settings.append_submenu(_('menu_view'), view)
-        settings.append_submenu(_('menu_preferences'), prefs)
+        settings.append(_('menu_open_preferences'), 'win.preferences')
         menu.append_section(None, settings)
 
         about = Gio.Menu()

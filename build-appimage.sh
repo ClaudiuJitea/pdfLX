@@ -62,6 +62,9 @@ chmod +x AppDir/usr/bin/pdflx
 mkdir -p AppDir/usr/share/applications
 cp pdflx.desktop AppDir/usr/share/applications/
 
+mkdir -p AppDir/usr/share/metainfo
+cp org.pdflx.Editor.metainfo.xml AppDir/usr/share/metainfo/
+
 mkdir -p AppDir/usr/share/icons/hicolor/scalable/apps
 cp pdflx/img/pdflx.svg AppDir/usr/share/icons/hicolor/scalable/apps/
 

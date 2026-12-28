@@ -222,7 +222,7 @@ def _perform_ghost_erasure(window, target_object, page_num, properties_to_clear=
                         page.delete_link(link)
                         break
         except Exception as link_err:
-            print(f"Warning: could not delete old link: {link_err}")
+            logger.warning(f"Could not delete old link: {link_err}")
 
         # Release the page so links put back during the erase are visible to the snapshot.
         page = None
@@ -789,7 +789,7 @@ class RotatePageCommand(Command):
                     self.window.pdf_view.set_content_width(self.window.current_pdf_page_width)
                     self.window.pdf_view.set_content_height(self.window.current_pdf_page_height)
             except Exception as e:
-                print(f"Warning updating page dimensions on rotation: {e}")
+                logger.warning(f"Could not update page dimensions on rotation: {e}")
             if hasattr(self.window, '_update_rotation_controls'):
                 selected_obj = getattr(self.window, 'get_selected_object', lambda: None)()
                 self.window._update_rotation_controls(selected_obj)

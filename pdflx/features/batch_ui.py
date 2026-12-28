@@ -4,7 +4,8 @@ import os
 import pymupdf as fitz
 
 from ..i18n import _
-from ..dialogs import OperationDialog, choose_folder, file_filter, toast
+from ..desktop import saved_toast
+from ..dialogs import OperationDialog, choose_folder, file_filter
 from ..ops import authoring, convert, pages, security
 from ..ops.common import OperationError, check_cancel, report
 
@@ -105,7 +106,8 @@ def batch_process(c):
                 if failed:
                     dialog.error(_('batch_failed', len(failed)) + ' ' + '; '.join(failed[:3]))
                     return False
-                toast(w, _('status_split_done', len(written), folder))
+                saved_toast(w, _('status_split_done', len(written), folder),
+                    written[0] if written else folder)
             dialog.run(work, done)
         choose_folder(w, _('split_choose_folder'), chosen)
         return False

@@ -4,7 +4,8 @@ import os
 import pymupdf as fitz
 
 from ..i18n import _
-from ..dialogs import (OperationDialog, choose_files, choose_folder, choose_save, file_filter, toast,
+from ..desktop import saved_toast
+from ..dialogs import (OperationDialog, choose_files, choose_folder, choose_save, file_filter,
                        message)
 from ..ops import convert as ops, ocr as ocr_ops, pages as page_ops
 from ..ops.common import OperationError
@@ -212,7 +213,8 @@ def export_images(c):
                 with fitz.open('pdf', data) as copy:
                     return ops.export_pages_raster(copy, selected, target, stem, progress=progress, cancel=cancel,
                                                    **values)
-            dialog.run(work, lambda written: toast(w, _('status_images_exported', len(selected))))
+            dialog.run(work, lambda written: saved_toast(w, _('status_images_exported', len(selected)),
+                    written[0] if isinstance(written, list) and written else target))
         if destination.key == 'zip':
             choose_save(w, _('menu_export_images'), f'{stem}-pages.zip',
                         [file_filter('ZIP', ('*.zip',))], start)

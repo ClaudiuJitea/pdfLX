@@ -57,7 +57,8 @@ def create_radio_group(doc,page_number,name,rect,choices,required=False,options=
     if options and options.get('readonly'):flags|=fitz.PDF_FIELD_IS_READ_ONLY
     parent=doc.get_new_xref()
     selected=states[[p[0] for p in pairs].index(value)] if value in [p[0] for p in pairs] else '/Off'
-    doc.update_object(parent,f'<< /FT /Btn /Ff {flags} /T {fitz.get_pdf_str(name)} /Kids [{' '.join(f'{x} 0 R' for x in refs)}] /V {selected} /DV {selected} >>')
+    kids=' '.join(f'{x} 0 R' for x in refs)
+    doc.update_object(parent,f'<< /FT /Btn /Ff {flags} /T {fitz.get_pdf_str(name)} /Kids [{kids}] /V {selected} /DV {selected} >>')
     for xref,state in zip(refs,states):
         doc.xref_set_key(xref,'Parent',f'{parent} 0 R')
         for key in ('T','V','Ff'):doc.xref_set_key(xref,key,'null')

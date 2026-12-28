@@ -30,11 +30,13 @@ def _prompt_pdf_password(window, filepath, target_page, session, incorrect=False
         answered.append(response)
         password = entry.get_text() if response == 'open' else None
         if password is None:
-            if len(window.sessions) > 1 and session:
+            if session not in window.sessions:
+                return
+            if len(window.sessions) > 1:
                 window.remove_session(session)
             else:
                 window.close_document()
-            window.open_button.set_sensitive(True)
+            session.loading = False
             window._update_ui_state()
             return
 
@@ -51,11 +53,12 @@ def _offer_merge_or_open(window, filepath):
         if response == 'merge':
             window._merge_pdf_at_position(filepath, window.current_page_index + 1)
         elif response == 'open':
-            GLib.idle_add(window.load_document, filepath, 0, True)
+            GLib.idle_add(window.load_document, filepath)
 
     alert(window, _("import_pdf_title"), _("import_pdf_confirm", os.path.basename(filepath)),
-          [('open', _("btn_cancel"), None), ('merge', _("btn_confirm"), 'suggested')],
-          default='merge', close='close', callback=on_response)
+          [('cancel', _("btn_cancel"), None), ('merge', _("drop_insert_pages"), None),
+           ('open', _("drop_open_tab"), 'suggested')],
+          default='open', close='cancel', callback=on_response)
 
 
 def on_document_properties(window, action=None, param=None):

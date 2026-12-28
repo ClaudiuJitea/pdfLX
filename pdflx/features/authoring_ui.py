@@ -4,6 +4,7 @@ import os
 import pymupdf as fitz
 
 from ..i18n import _
+from ..desktop import saved_toast
 from ..dialogs import OperationDialog, choose_folder, file_filter, render_preview, toast
 from ..ops import authoring as ops, pages as page_ops
 from ..ops.common import OperationError
@@ -216,7 +217,8 @@ def mail_merge(c):
                     merged.close()
                     written.append(path)
                 return written
-            dialog.run(work, lambda written: toast(w, _('status_split_done', len(written), folder)))
+            dialog.run(work, lambda written: saved_toast(w, _('status_split_done', len(written), folder),
+                    written[0] if written else folder))
         choose_folder(w, _('split_choose_folder'), chosen)
         return False
     dialog.on_apply = apply

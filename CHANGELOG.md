@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+Fixes that protect your work:
+
+- A failed save no longer closes the tab. Quitting asks about every document with unsaved changes,
+  and cancelling keeps all of them marked as unsaved.
+- Saving by appending changes a second time no longer loses the earlier ones.
+- Saving keeps file permissions and symbolic links, and warns if another program changed the file.
+- Recovery copies that can't be opened are kept instead of deleted.
+- The page list no longer jumps back to the first page while a long document loads.
+- pdfLX runs on Python 3.11 again.
+
+New:
+
+- Preferences (Ctrl+,): theme, opening zoom and layout, continue where you left off, start in Edit
+  mode, recovery interval, and clearing the recent files.
+- Go to page (Ctrl+G), Fit Page and Fit Width, a zoom menu, and Page Up/Down, Space, Home, and End.
+- Paste text and images with Ctrl+V; drop images on the page; open or drop several files at once.
+- A recent files menu, Show in Folder, and `pdflx --page N`, `--new`, and `--version`.
+- The window remembers its size. Settings follow the XDG base directory variables.
+- A calmer, neutral light and dark palette, and a layout that fits windows down to 640 pixels wide.
+
 ## 0.5.0 — 2026-12-06
 
 - Select several objects in Edit mode: Shift/Ctrl+click, or drag a box over

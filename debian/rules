@@ -33,6 +33,9 @@ override_dh_install:
 	install -d $(PKGDDIR)/usr/share/applications
 	install -m 644 pdflx.desktop $(PKGDDIR)/usr/share/applications/
 
+	install -d $(PKGDDIR)/usr/share/metainfo
+	install -m 644 org.pdflx.Editor.metainfo.xml $(PKGDDIR)/usr/share/metainfo/
+
 	install -d $(ICON_INSTALL_DIR)
 	install -m 644 $(ICON_SOURCE_PATH) $(ICON_INSTALL_DIR)/$(ICON_NAME).svg
 	install -d $(PKGDDIR)/usr/share/icons/hicolor/256x256/apps

@@ -254,7 +254,8 @@ def links(c):
         if not items:
             rows.append(Gtk.Label(label=_('links_none'), margin_top=10, margin_bottom=10))
         for item in items[:500]:
-            row = Adw.ActionRow(title=GLib.markup_escape_text(f"{_(f'link_{item['kind']}') if item['kind'] != 'other' else '?'}: {item['target']}"),
+            kind = _('link_' + item['kind']) if item['kind'] != 'other' else '?'
+            row = Adw.ActionRow(title=GLib.markup_escape_text(f"{kind}: {item['target']}"),
                                 subtitle=_('form_page_label', item['page'] + 1))
             row.add_suffix(_flat_icon('go-jump-symbolic', _('links_go'), lambda page=item['page']: w._load_page(page)))
             row.add_suffix(_flat_icon('user-trash-symbolic', _('links_delete'),

@@ -120,6 +120,8 @@ def add_review(doc, page_number, kind, rect, content='', author='', quads=None, 
         if not content.strip():
             raise ValueError('Enter a comment.')
         annot = page.add_text_annot(rect.tl,content.strip(),icon="Comment")
+        # PyMuPDF 2 creates notes at 16 pt; the marker is drawn 18 pt wide.
+        annot.set_rect(fitz.Rect(rect.tl,rect.tl+(18,18)))
         annot.set_colors(stroke=(1,0.82,0.2))
     elif kind == 'stamp':
         stamps={'Approved':fitz.STAMP_Approved,'Draft':fitz.STAMP_Draft,'Confidential':fitz.STAMP_Confidential,

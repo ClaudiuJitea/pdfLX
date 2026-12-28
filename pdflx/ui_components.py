@@ -4,6 +4,7 @@ import cairo
 gi.require_version('Gtk', '4.0')
 gi.require_version('Adw', '1')
 from gi.repository import Gtk, Gdk, GdkPixbuf, Adw, GLib, GObject, Gio, Pango, PangoCairo
+from .desktop import remember_folder, start_folder
 from .i18n import _
 from .symbol_catalog import SYMBOL_CATEGORIES, EMOJI_CATEGORIES
 
@@ -227,151 +228,48 @@ def show_confirm_dialog(parent_window, message, title="Confirm", destructive=Tru
     return accepted
 
 
-def show_save_changes_dialog(parent_window):
+def show_save_changes_dialog(parent_window, name):
     """Ask to save or discard changes; returns a Gtk.ResponseType."""
     from .dialogs import ask
-    response = ask(parent_window, _("unsaved_title"), _("unsaved_changes"),
+    response = ask(parent_window, _("unsaved_title"), _("unsaved_changes", name),
                    [('cancel', _("btn_cancel"), None), ('discard', _("btn_dont_save"), 'destructive'),
                     ('save', _("btn_save"), 'suggested')], default='save', close='cancel')
     return {'save': Gtk.ResponseType.ACCEPT, 'discard': Gtk.ResponseType.REJECT}.get(response, Gtk.ResponseType.CANCEL)
 
 
-def show_open_file_dialog(parent_window, title, filters=None, default_filter=None, callback=None):
-    """
-    Show an open file dialog using Gtk.FileDialog if available (GTK >= 4.10),
-    otherwise falling back to Gtk.FileChooserDialog (GTK < 4.10).
-    Callback receives (gfile) or (gfile, selected_filter).
-    """
-    if hasattr(Gtk, "FileDialog"):
-        dialog = Gtk.FileDialog(title=title)
-        if filters:
-            store = Gio.ListStore.new(Gtk.FileFilter)
-            for f in filters:
-                store.append(f)
-            dialog.set_filters(store)
-        if default_filter:
-            dialog.set_default_filter(default_filter)
+def _show_file_dialog(parent_window, title, start, filters, default_filter, callback, initial_name=None):
+    dialog = Gtk.FileDialog(title=title, initial_folder=start_folder(parent_window))
+    if initial_name:
+        dialog.set_initial_name(initial_name)
+    if filters:
+        store = Gio.ListStore.new(Gtk.FileFilter)
+        for item in filters:
+            store.append(item)
+        dialog.set_filters(store)
+    if default_filter:
+        dialog.set_default_filter(default_filter)
 
-        def on_open_finish(d, result):
-            try:
-                gfile = d.open_finish(result)
-            except GLib.Error:
-                gfile = None
-            if callback:
-                import inspect
-                sig = inspect.signature(callback)
-                if len(sig.parameters) >= 2:
-                    callback(gfile, None)
-                else:
-                    callback(gfile)
-
-        dialog.open(parent_window, None, on_open_finish)
-    else:
-        dialog = Gtk.FileChooserDialog(
-            title=title,
-            transient_for=parent_window,
-            action=Gtk.FileChooserAction.OPEN,
-        )
-        dialog.add_buttons(
-            _("btn_cancel"), Gtk.ResponseType.CANCEL,
-            _("btn_confirm"), Gtk.ResponseType.ACCEPT,
-        )
-        if parent_window:
-            dialog.set_modal(True)
-        if filters:
-            for f in filters:
-                dialog.add_filter(f)
-        if default_filter:
-            dialog.set_filter(default_filter)
-
-        def on_response(d, response_id):
+    def finished(source, result):
+        try:
+            gfile = getattr(source, f'{start}_finish')(result)
+        except GLib.Error:
             gfile = None
-            selected_filter = None
-            if response_id == Gtk.ResponseType.ACCEPT:
-                gfile = d.get_file()
-                selected_filter = d.get_filter()
-            d.destroy()
-            if callback:
-                import inspect
-                sig = inspect.signature(callback)
-                if len(sig.parameters) >= 2:
-                    callback(gfile, selected_filter)
-                else:
-                    callback(gfile)
+        if gfile is not None:
+            remember_folder(gfile.get_path())
+        if callback:
+            callback(gfile)
 
-        dialog.connect("response", on_response)
-        dialog.present()
+    getattr(dialog, start)(parent_window, None, finished)
+
+
+def show_open_file_dialog(parent_window, title, filters=None, default_filter=None, callback=None):
+    """Choose a file to open; the callback receives a Gio.File, or None when cancelled."""
+    _show_file_dialog(parent_window, title, 'open', filters, default_filter, callback)
 
 
 def show_save_file_dialog(parent_window, title, initial_name=None, filters=None, default_filter=None, callback=None):
-    """
-    Show a save file dialog using Gtk.FileDialog if available (GTK >= 4.10),
-    otherwise falling back to Gtk.FileChooserDialog (GTK < 4.10).
-    Callback receives (gfile) or (gfile, selected_filter).
-    """
-    if hasattr(Gtk, "FileDialog"):
-        dialog = Gtk.FileDialog(title=title)
-        if initial_name:
-            dialog.set_initial_name(initial_name)
-        if filters:
-            store = Gio.ListStore.new(Gtk.FileFilter)
-            for f in filters:
-                store.append(f)
-            dialog.set_filters(store)
-        if default_filter:
-            dialog.set_default_filter(default_filter)
-
-        def on_save_finish(d, result):
-            try:
-                gfile = d.save_finish(result)
-            except GLib.Error:
-                gfile = None
-            if callback:
-                import inspect
-                sig = inspect.signature(callback)
-                if len(sig.parameters) >= 2:
-                    callback(gfile, None)
-                else:
-                    callback(gfile)
-
-        dialog.save(parent_window, None, on_save_finish)
-    else:
-        dialog = Gtk.FileChooserDialog(
-            title=title,
-            transient_for=parent_window,
-            action=Gtk.FileChooserAction.SAVE,
-        )
-        dialog.add_buttons(
-            _("btn_cancel"), Gtk.ResponseType.CANCEL,
-            _("btn_save") if "_" in _("btn_save") else _("btn_confirm"), Gtk.ResponseType.ACCEPT,
-        )
-        if parent_window:
-            dialog.set_modal(True)
-        if initial_name:
-            dialog.set_current_name(initial_name)
-        if filters:
-            for f in filters:
-                dialog.add_filter(f)
-        if default_filter:
-            dialog.set_filter(default_filter)
-
-        def on_response(d, response_id):
-            gfile = None
-            selected_filter = None
-            if response_id == Gtk.ResponseType.ACCEPT:
-                gfile = d.get_file()
-                selected_filter = d.get_filter()
-            d.destroy()
-            if callback:
-                import inspect
-                sig = inspect.signature(callback)
-                if len(sig.parameters) >= 2:
-                    callback(gfile, selected_filter)
-                else:
-                    callback(gfile)
-
-        dialog.connect("response", on_response)
-        dialog.present()
+    """Choose where to save; the callback receives a Gio.File, or None when cancelled."""
+    _show_file_dialog(parent_window, title, 'save', filters, default_filter, callback, initial_name)
 
 
 def render_emoji_to_png_bytes(emoji_char, size=96):

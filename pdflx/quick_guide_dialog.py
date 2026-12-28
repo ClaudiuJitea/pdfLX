@@ -4,18 +4,6 @@ gi.require_version('Adw', '1')
 from gi.repository import Gtk, Gdk, Adw, GLib
 from .i18n import _
 
-GUIDE_CSS = b"""
-.keycap {
-    background-color: alpha(currentColor, 0.08);
-    border: 1px solid alpha(currentColor, 0.16);
-    border-radius: 6px;
-    padding: 3px 8px;
-    font-family: monospace;
-    font-weight: 600;
-    font-size: 0.85em;
-}
-"""
-
 def _esc(text: str) -> str:
     """Safely escape text for Pango markup used in Adw titles and subtitles."""
     return GLib.markup_escape_text(text) if text else ""
@@ -48,8 +36,6 @@ class QuickGuideDialog(Adw.Window):
         self.set_default_size(720, 600)
         self.set_resizable(True)
 
-        self._setup_css()
-
         key_ctrl = Gtk.EventControllerKey()
         key_ctrl.connect("key-pressed", self._on_key_pressed)
         self.add_controller(key_ctrl)
@@ -72,16 +58,6 @@ class QuickGuideDialog(Adw.Window):
         self._build_tools_page()
         self._build_canvas_page()
         self._build_shortcuts_page()
-
-    def _setup_css(self):
-        """Register CSS styling for keycaps and guide badges."""
-        css_provider = Gtk.CssProvider()
-        css_provider.load_from_data(GUIDE_CSS)
-        display = Gdk.Display.get_default()
-        if display:
-            Gtk.StyleContext.add_provider_for_display(
-                display, css_provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
-            )
 
     def _on_key_pressed(self, controller, keyval, keycode, state):
         """Allow closing the guide with the Escape key."""
@@ -255,18 +231,35 @@ class QuickGuideDialog(Adw.Window):
         add_shortcut_row(grp_doc, _("guide_sc_save"), "Ctrl + S")
         add_shortcut_row(grp_doc, _("guide_sc_save_as"), "Ctrl + Shift + S")
         add_shortcut_row(grp_doc, _("guide_sc_print"), "Ctrl + P")
+        add_shortcut_row(grp_doc, _("guide_sc_close_tab"), "Ctrl + W")
+        add_shortcut_row(grp_doc, _("guide_sc_preferences"), "Ctrl + ,")
         add_shortcut_row(grp_doc, _("guide_sc_quit"), "Ctrl + Q")
         page.add(grp_doc)
+
+        # Reading and navigation
+        grp_view = Adw.PreferencesGroup()
+        grp_view.set_title(_esc(_("guide_grp_shortcuts_view")))
+        add_shortcut_row(grp_view, _("guide_sc_go_to_page"), "Ctrl + G")
+        add_shortcut_row(grp_view, _("guide_sc_turn_pages"), "Page Up", "Page Down", "Space")
+        add_shortcut_row(grp_view, _("guide_sc_first_last"), "Home", "End")
+        add_shortcut_row(grp_view, _("guide_sc_find"), "Ctrl + F")
+        add_shortcut_row(grp_view, _("guide_sc_find_next"), "F3", "Shift + F3")
+        add_shortcut_row(grp_view, _("guide_sc_zoom_in"), "Ctrl + +")
+        add_shortcut_row(grp_view, _("guide_sc_zoom_out"), "Ctrl + -")
+        add_shortcut_row(grp_view, _("guide_sc_zoom_reset"), "Ctrl + 0")
+        add_shortcut_row(grp_view, _("guide_sc_zoom_fit_page"), "Ctrl + 1")
+        add_shortcut_row(grp_view, _("guide_sc_zoom_fit_width"), "Ctrl + 2")
+        add_shortcut_row(grp_view, _("guide_sc_zoom_scroll"), "Ctrl + Scroll")
+        add_shortcut_row(grp_view, _("guide_sc_sidebar"), "F9")
+        add_shortcut_row(grp_view, _("guide_sc_fullscreen"), "F11")
+        page.add(grp_view)
 
         # Group 2: Editing & Canvas
         grp_edit = Adw.PreferencesGroup()
         grp_edit.set_title(_esc(_("guide_grp_shortcuts_edit")))
         add_shortcut_row(grp_edit, _("guide_sc_undo"), "Ctrl + Z")
         add_shortcut_row(grp_edit, _("guide_sc_redo"), "Ctrl + Y", "Ctrl + Shift + Z")
-        add_shortcut_row(grp_edit, _("guide_sc_zoom_in"), "Ctrl + +")
-        add_shortcut_row(grp_edit, _("guide_sc_zoom_out"), "Ctrl + -")
-        add_shortcut_row(grp_edit, _("guide_sc_zoom_reset"), "Ctrl + 0")
-        add_shortcut_row(grp_edit, _("guide_sc_zoom_scroll"), "Ctrl + Scroll")
+        add_shortcut_row(grp_edit, _("guide_sc_copy_paste"), "Ctrl + C", "Ctrl + V")
         add_shortcut_row(grp_edit, _("guide_sc_delete"), "Delete")
         add_shortcut_row(grp_edit, _("guide_sc_deselect"), "Esc")
         add_shortcut_row(grp_edit, _("guide_sc_nudge"), "Arrow Keys")

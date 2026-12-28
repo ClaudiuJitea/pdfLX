@@ -484,6 +484,12 @@ class DocumentSession:
     zoom_level: float = 1.0
     fit_on_load: bool = False
     fit_to_view: bool = False
+    # What fit_to_view fits to the canvas: 'width' or 'page'.
+    fit_mode: str = "width"
+    # True while the file is being read in the background.
+    loading: bool = False
+    # Identity of the file on disk when it was opened or last saved (paths.file_stamp).
+    disk_stamp: Any = None
     scroll_mode: str = "page"
     view_mode: bool = True
 

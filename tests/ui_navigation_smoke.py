@@ -12,6 +12,7 @@ window=PdfEditorWindow(application=app)
 window.doc,_=pdf_handler.create_new_pdf(num_pages=3)
 window.view_mode=True
 window._active_session.fit_to_view=True
+window._active_session.fit_mode='page'  # the wheel turns pages once the whole page is visible
 window._load_page(0)
 window.stack.set_visible_child_name('editor')
 window._schedule_fit_document(window._active_session)

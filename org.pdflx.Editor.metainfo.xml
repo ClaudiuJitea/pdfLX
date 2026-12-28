@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.pdflx.Editor</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>pdfLX</name>
+  <summary>View, edit, sign, and create PDF documents</summary>
+  <developer id="org.pdflx">
+    <name>pdfLX contributors</name>
+  </developer>
+  <description>
+    <p>
+      pdfLX edits the text and images already in a PDF, fills and builds forms, and helps you
+      review, stamp, sign, and organise pages. Documents stay on your computer.
+    </p>
+    <ul>
+      <li>Edit text, images, shapes, and tables with undo across pages</li>
+      <li>Insert, split, reorder, rotate, crop, and number pages</li>
+      <li>Fill in and design forms, including calculated fields</li>
+      <li>Highlight, comment, stamp, and redact</li>
+      <li>Sign with a certificate and check existing signatures</li>
+      <li>Export to Word, text, Markdown, HTML, and images</li>
+    </ul>
+  </description>
+  <categories>
+    <category>Office</category>
+    <category>Viewer</category>
+  </categories>
+  <launchable type="desktop-id">pdflx.desktop</launchable>
+  <icon type="stock">pdflx</icon>
+  <url type="homepage">https://github.com/ClaudiuJitea/pdfLX</url>
+  <url type="bugtracker">https://github.com/ClaudiuJitea/pdfLX/issues</url>
+  <url type="help">https://github.com/ClaudiuJitea/pdfLX/blob/main/docs/USER_GUIDE.md</url>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Editing a document</caption>
+      <image>https://raw.githubusercontent.com/ClaudiuJitea/pdfLX/main/docs/screenshots/editor-light.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Dark theme</caption>
+      <image>https://raw.githubusercontent.com/ClaudiuJitea/pdfLX/main/docs/screenshots/editor-dark.png</image>
+    </screenshot>
+  </screenshots>
+  <provides>
+    <binary>pdflx</binary>
+    <binary>pdflx-cli</binary>
+    <mediatype>application/pdf</mediatype>
+  </provides>
+  <requires>
+    <display_length compare="ge">640</display_length>
+  </requires>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.5.0" date="2026-12-06">
+      <description>
+        <p>Select several objects at once, open documents fitted to the window width, and zoom with a slider.</p>
+      </description>
+    </release>
+  </releases>
+</component>

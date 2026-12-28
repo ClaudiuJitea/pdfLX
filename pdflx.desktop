@@ -2,12 +2,18 @@
 Version=1.0
 Type=Application
 Name=pdfLX
-Comment=Edit text content in PDF files
+GenericName=PDF Editor
+Comment=View, edit, sign, and create PDF documents
 Exec=pdflx %F
 Icon=pdflx
 Terminal=false
-Categories=Office;Graphics;GTK;
-Keywords=PDF;Editor;Text;pdfLX;
+Categories=Office;Viewer;GTK;
+Keywords=PDF;Editor;Viewer;Document;Form;Sign;Annotate;Merge;Print;
 MimeType=application/pdf;
 StartupNotify=true
 StartupWMClass=org.pdflx.Editor
+Actions=new-document;
+
+[Desktop Action new-document]
+Name=New Document
+Exec=pdflx --new

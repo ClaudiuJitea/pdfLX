@@ -9,7 +9,9 @@ import threading
 
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk
 
-from .i18n import _
+from .desktop import remember_folder, start_folder
+from .i18n import _, set_setting
+from .paths import replace_file
 from .ops.common import Cancelled, OperationError, parse_page_ranges, format_page_ranges
 
 
@@ -88,7 +90,7 @@ def _filters_model(filters):
 
 def choose_files(window, title, filters=None, multiple=False, callback=None):
     """Open one or more files; callback receives a list of paths (empty if cancelled)."""
-    dialog = Gtk.FileDialog(title=title, modal=True)
+    dialog = Gtk.FileDialog(title=title, modal=True, initial_folder=start_folder(window))
     if filters:
         dialog.set_filters(_filters_model(filters))
         dialog.set_default_filter(filters[0])
@@ -104,8 +106,11 @@ def choose_files(window, title, filters=None, multiple=False, callback=None):
                 paths = [item.get_path()] if item else []
         except GLib.Error:
             paths = []
+        paths = [p for p in paths if p]
+        if paths:
+            remember_folder(paths[0])
         if callback:
-            callback([p for p in paths if p])
+            callback(paths)
 
     if multiple:
         dialog.open_multiple(window, None, finished)
@@ -114,7 +119,7 @@ def choose_files(window, title, filters=None, multiple=False, callback=None):
 
 
 def choose_save(window, title, initial_name, filters=None, callback=None):
-    dialog = Gtk.FileDialog(title=title, modal=True, initial_name=initial_name)
+    dialog = Gtk.FileDialog(title=title, modal=True, initial_folder=start_folder(window), initial_name=initial_name)
     if filters:
         dialog.set_filters(_filters_model(filters))
         dialog.set_default_filter(filters[0])
@@ -125,13 +130,14 @@ def choose_save(window, title, initial_name, filters=None, callback=None):
         except GLib.Error:
             item = None
         if callback and item is not None and item.get_path():
+            remember_folder(item.get_path())
             callback(item.get_path())
 
     dialog.save(window, None, finished)
 
 
 def choose_folder(window, title, callback=None):
-    dialog = Gtk.FileDialog(title=title, modal=True)
+    dialog = Gtk.FileDialog(title=title, modal=True, initial_folder=start_folder(window))
 
     def finished(source, result):
         try:
@@ -139,6 +145,7 @@ def choose_folder(window, title, callback=None):
         except GLib.Error:
             item = None
         if callback and item is not None and item.get_path():
+            set_setting('last_folder', item.get_path())
             callback(item.get_path())
 
     dialog.select_folder(window, None, finished)
@@ -150,7 +157,7 @@ def write_file_atomic(path, data):
         mode = 'w' if isinstance(data, str) else 'wb'
         with open(temporary, mode, **({'encoding': 'utf-8'} if mode == 'w' else {})) as handle:
             handle.write(data)
-        os.replace(temporary, path)
+        replace_file(temporary, path)
     finally:
         if os.path.exists(temporary):
             os.remove(temporary)

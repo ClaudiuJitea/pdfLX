@@ -14,12 +14,9 @@ import shutil
 import tempfile
 import traceback
 import re
-try:
-    from pdf2docx import Converter as Pdf2DocxConverter
-    HAS_PDF2DOCX = True
-except ImportError:
-    Pdf2DocxConverter = None
-    HAS_PDF2DOCX = False
+from importlib.util import find_spec
+HAS_PDF2DOCX = find_spec('pdf2docx') is not None
+Pdf2DocxConverter = None  # imported for the first DOCX export: it loads OpenCV
 import gi
 gi.require_version('Gtk', '4.0')
 gi.require_version('Gdk', '4.0')
@@ -28,6 +25,7 @@ from gi.repository import GdkPixbuf, Gdk, Pango, PangoCairo
 from .models import EditableText, FLAG_BOLD, FLAG_ITALIC, EditableImage, EditableShape, EditableStroke
 from .utils import find_specific_font_variant, get_default_unicode_font_path
 from .i18n import _
+from .paths import file_stamp, replace_file
 import logging
 logger = logging.getLogger(__name__)
 
@@ -288,7 +286,13 @@ def _get_font_args_for_pymupdf(text_obj):
 def load_pdf_document(filepath, password=None):
     """Load PDF document."""
     try:
+        # Taken before reading, so a change while opening is noticed when saving.
+        stamp = file_stamp(filepath)
         doc = fitz.open(filepath)
+        if not doc.is_pdf:
+            doc.close()
+            return None, _("err_not_a_pdf", os.path.basename(filepath))
+        doc.editor_source_stamp = stamp
         if doc.needs_pass:
             if password is None:
                 doc.close()
@@ -310,7 +314,9 @@ def load_pdf_document(filepath, password=None):
         doc.editor_password = password or ""
         return doc, None
     except Exception as e:
-        return None, f"Error opening PDF: {e}\nPath: {filepath}"
+        if not os.path.exists(filepath):
+            return None, _("err_file_missing", filepath)
+        return None, _("err_open_pdf", filepath, e)
 
 def close_pdf_document(doc):
     """Close PDF document."""
@@ -319,7 +325,7 @@ def close_pdf_document(doc):
             invalidate_page_cache(doc)
             doc.close()
         except Exception as e:
-            print(f"Error closing PDF document: {e}")
+            logger.warning(f"Could not close PDF document: {e}")
 
 def get_page_count(doc):
     """Get the page count."""
@@ -346,7 +352,7 @@ def generate_thumbnail(doc, page_index, target_width=150):
         )
         return gdk_pixbuf
     except Exception as thumb_error:
-        print(f"Warning: Could not generate thumbnail for page {page_index+1}: {thumb_error}")
+        logger.warning(f"Could not generate thumbnail for page {page_index+1}: {thumb_error}")
         placeholder_pixbuf = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8, target_width, int(target_width * 1.414))
         placeholder_pixbuf.fill(0xaaaaaaFF)
         return placeholder_pixbuf
@@ -395,7 +401,7 @@ def pixmap_to_cairo_surface(pix):
         return surface, data_ref
 
     except Exception as e:
-        print(f"Error creating Cairo surface from pixmap: {e}")
+        logger.warning(f"Could not create Cairo surface from pixmap: {e}")
         return None, None
 
 
@@ -667,7 +673,7 @@ def extract_editable_text(doc, page_index):
         return editable_texts, None
     except Exception as e:
         error_msg = f"Error extracting text from page {page_index}: {e}"
-        print(error_msg)
+        logger.warning(error_msg)
         traceback.print_exc()
         return [], error_msg
 
@@ -747,18 +753,24 @@ def apply_text_edit(doc, text_obj: EditableText, new_text: str):
             )
             logger.debug(f"insert_text returned: {rc}")
             if rc < 0:
-                print(f"ERROR: insert_text failed with rc={rc}")
+                logger.warning(f"insert_text failed with rc={rc}")
                 return False, f"PyMuPDF insert_text error: {rc}"
 
         return True, None
     except Exception as e:
-        print(f"ERROR applying text edit: {e}")
+        logger.warning(f"Could not apply text edit: {e}")
         traceback.print_exc()
         return False, f"Error during text application: {e}"
 
 def can_save_incrementally(doc, save_path):
-    """True when changes can be appended to the file the document was opened from."""
+    """True when changes can be appended to the file the document was opened from.
+
+    Appended changes refer to positions in the original file, so this is only safe
+    while the file on disk is still exactly the one that was opened.
+    """
     try:
+        if hasattr(doc, 'editor_source_stamp') and doc.editor_source_stamp != file_stamp(save_path):
+            return False
         return bool(doc and doc.name and save_path and os.path.isfile(save_path)
                     and os.path.realpath(doc.name) == os.path.realpath(save_path)
                     and doc.can_save_incrementally())
@@ -777,7 +789,8 @@ def save_document(doc, save_path, incremental=False):
     if not doc:
         return False, _("err_no_doc_to_save")
 
-    temp_path = f"{save_path}.tmp_save"
+    target = os.path.realpath(save_path)
+    temp_path = f"{target}.tmp_save"
 
     try:
         from .page_state import persist
@@ -785,7 +798,16 @@ def save_document(doc, save_path, incremental=False):
         if incremental:
             if not can_save_incrementally(doc, save_path):
                 return False, _("err_incremental_unavailable")
+            try:
+                # MuPDF keeps appending at the size the file had when it was opened. A second
+                # save would overwrite the first one and lose its changes.
+                fitz._as_pdf_document(doc).m_internal.file_size = os.path.getsize(save_path)
+            except AttributeError:
+                if getattr(doc, 'editor_appended', False):
+                    return False, _("err_incremental_unavailable")
             doc.save(save_path, incremental=True, encryption=fitz.PDF_ENCRYPT_KEEP)
+            doc.editor_appended = True
+            doc.editor_source_stamp = file_stamp(save_path)
             return True, None
         # Compact a separate document: garbage collection renumbers xrefs and
         # would invalidate the live editor's undo snapshots.
@@ -795,7 +817,9 @@ def save_document(doc, save_path, incremental=False):
                 raise ValueError('Could not authenticate the encrypted save copy.')
             output.save(temp_path,garbage=4,deflate=True,encryption=fitz.PDF_ENCRYPT_KEEP)
 
-        os.replace(temp_path, save_path)
+        replace_file(temp_path, target)
+        if doc.name and os.path.realpath(doc.name) == target and not hasattr(doc, 'editor_source_stamp'):
+            doc.editor_source_stamp = None  # the file was rewritten: nothing can be appended to it
         return True, None
 
     except Exception as e:
@@ -805,8 +829,8 @@ def save_document(doc, save_path, incremental=False):
             except OSError:
                 pass
         
-        return False, _("err_pdf_save", e)
-    
+        return False, getattr(e, 'strerror', None) or str(e)
+
 def export_document(doc=None, source_pdf_path=None, output_path=None,
                     target_format="docx", mode="standard", password=""):
     """Export the current PDF locally to DOCX (pdf2docx) or TXT (MuPDF).
@@ -858,7 +882,10 @@ def export_document(doc=None, source_pdf_path=None, output_path=None,
             if fmt == "txt":
                 output.write(result)
         if fmt == "docx":
-            converter = Pdf2DocxConverter(stream=data)
+            converter_class = Pdf2DocxConverter
+            if converter_class is None:
+                from pdf2docx import Converter as converter_class
+            converter = converter_class(stream=data)
             converter.convert(temporary_output, multi_processing=False,
                               ignore_page_error=False, raw_exceptions=True)
             converter.close()
@@ -929,7 +956,7 @@ def get_image_rgba_bytes(doc, xref):
                     base_img.save(out_buf, format="PNG")
                     return out_buf.getvalue()
             except Exception as mask_err:
-                print(f"Warning: smask compositing failed for xref {xref}: {mask_err}")
+                logger.warning(f"Smask compositing failed for xref {xref}: {mask_err}")
 
         # If base pixmap itself has alpha channel
         if base_pix.alpha:
@@ -945,7 +972,7 @@ def get_image_rgba_bytes(doc, xref):
         # Standard image (JPEG, non-transparent PNG, etc.)
         return image_data["image"]
     except Exception as e:
-        print(f"Warning: get_image_rgba_bytes failed for xref {xref}: {e}")
+        logger.warning(f"get_image_rgba_bytes failed for xref {xref}: {e}")
         try:
             return doc.extract_image(xref).get("image")
         except Exception:
@@ -1002,14 +1029,14 @@ def extract_editable_images(doc, page_index):
                     continue
                     
             except (ValueError, TypeError) as e:
-                print(_("warn_image_skipped", page_index+1, img_info.get('xref'), e))
+                logger.warning(_("warn_image_skipped", page_index+1, img_info.get('xref'), e))
                 continue
         
         logger.debug(f"Extracted {len(editable_images)} images from page {page_index}")
         return editable_images, None
     except Exception as e:
         error_msg = _("err_image_extract_page", page_index+1, e)
-        print(error_msg)
+        logger.warning(error_msg)
         traceback.print_exc()
         return [], error_msg
 
@@ -1024,7 +1051,7 @@ def add_image_to_page(doc, page_number, image_path, rect):
     except FileNotFoundError:
         return False, _("err_image_file_not_found", image_path)
     except Exception as e:
-        print(_("err_placing_image", e))
+        logger.warning(_("err_placing_image", e))
         traceback.print_exc()
         return False, _("err_placing_image", e)
 
@@ -1048,7 +1075,7 @@ def delete_image_from_page(doc, image_obj: EditableImage):
         else:
             return False, _("err_invalid_image_bbox")
     except Exception as e:
-        print(_("err_deleting_image", e))
+        logger.warning(_("err_deleting_image", e))
         traceback.print_exc()
         return False, _("err_deleting_image", e)
 
@@ -1077,7 +1104,7 @@ def delete_shape_from_page(doc, shape_obj: EditableShape):
         else:
             return False, _("err_invalid_shape_bbox")
     except Exception as e:
-        print(_("err_deleting_shape", e))
+        logger.warning(_("err_deleting_shape", e))
         traceback.print_exc()
         return False, _("err_deleting_shape", e)
 
@@ -1104,7 +1131,7 @@ def delete_stroke_from_page(doc, stroke_obj: EditableStroke):
             return True, None
         return False, "Invalid stroke bounding box."
     except Exception as e:
-        print(f"Error deleting stroke: {e}")
+        logger.warning(f"Could not delete stroke: {e}")
         traceback.print_exc()
         return False, str(e)
 
@@ -1255,14 +1282,14 @@ def extract_editable_shapes(doc, page_index):
                             shape_obj.source_key = drawing_key(drawing)
                             editable_shapes.append(shape_obj)
             except Exception as item_err:
-                print(f"Warning: skipping shape drawing item: {item_err}")
+                logger.warning(f"Skipping shape drawing item: {item_err}")
                 continue
 
         logger.debug(f"Extracted {len(editable_shapes)} shapes from page {page_index}")
         return editable_shapes, None
     except Exception as e:
         error_msg = f"Error extracting shapes from page {page_index}: {e}"
-        print(error_msg)
+        logger.warning(error_msg)
         return [], error_msg
 
 
@@ -1347,14 +1374,14 @@ def extract_editable_strokes(doc, page_index):
                         stroke_obj.cap = _line_cap(drawing)
                         editable_strokes.append(stroke_obj)
             except Exception as item_err:
-                print(f"Warning: skipping stroke drawing item: {item_err}")
+                logger.warning(f"Skipping stroke drawing item: {item_err}")
                 continue
 
         logger.debug(f"Extracted {len(editable_strokes)} strokes from page {page_index}")
         return editable_strokes, None
     except Exception as e:
         error_msg = f"Error extracting strokes from page {page_index}: {e}"
-        print(error_msg)
+        logger.warning(error_msg)
         return [], error_msg
 
 _page_snapshots: dict = {}
@@ -1377,7 +1404,7 @@ def save_page_snapshot(doc, page_num: int, force: bool = False):
         _page_snapshots[key] = content
         _page_original_links[key] = page.get_links()
     except Exception as e:
-        print(f"Warning: could not save snapshot for page {page_num}: {e}")
+        logger.warning(f"Could not save snapshot for page {page_num}: {e}")
 
 
 def restore_page_from_snapshot(doc, page_num: int) -> bool:
@@ -1423,7 +1450,7 @@ def restore_page_from_snapshot(doc, page_num: int) -> bool:
         invalidate_page_cache(doc, page_num)
         return True
     except Exception as e:
-        print(f"Warning: could not restore snapshot for page {page_num}: {e}")
+        logger.warning(f"Could not restore snapshot for page {page_num}: {e}")
         return False
 
 def release_page_snapshots(doc):
@@ -1745,7 +1772,7 @@ def apply_object_edit(doc, obj):
         invalidate_page_cache(doc, obj.page_number)
         return res, err
     except Exception as e:
-        print(f"ERROR: An error occurred while applying object edit: {e}")
+        logger.warning(f"An error occurred while applying object edit: {e}")
         traceback.print_exc()
         return False, f"Error while applying object edit: {e}"
     
@@ -2072,7 +2099,7 @@ def get_text_in_rect(doc, page_index, rect_unzoomed):
         words = page.get_text("words", clip=r, sort=True)
         return " ".join(w[4] for w in words)
     except Exception as e:
-        print(f"get_text_in_rect error: {e}")
+        logger.warning(f"get_text_in_rect error: {e}")
         return ""
 
 def get_word_at_pos(doc, page_index, pos_unzoomed):
@@ -2094,7 +2121,7 @@ def get_word_at_pos(doc, page_index, pos_unzoomed):
                 return {'bbox': (vis_r.x0, vis_r.y0, vis_r.x1, vis_r.y1), 'text': w[4]}
         return None
     except Exception as e:
-        print(f"get_word_at_pos error: {e}")
+        logger.warning(f"get_word_at_pos error: {e}")
         return None
 
 def get_block_at_pos(doc, page_index, pos_unzoomed):
@@ -2120,5 +2147,5 @@ def get_block_at_pos(doc, page_index, pos_unzoomed):
                         return {'bbox': (vis_r.x0, vis_r.y0, vis_r.x1, vis_r.y1), 'text': line_text}
         return None
     except Exception as e:
-        print(f"get_block_at_pos error: {e}")
+        logger.warning(f"get_block_at_pos error: {e}")
         return None

@@ -7,6 +7,7 @@ import pymupdf as fitz
 from gi.repository import Gtk
 
 from ..i18n import _
+from ..desktop import saved_toast
 from ..dialogs import OperationDialog, choose_folder, file_filter, pdf_filter, render_preview, toast
 from ..ops import pages as ops
 from ..ops.common import OperationError, format_page_ranges, parse_page_ranges
@@ -135,7 +136,8 @@ def split_document(c):
             def work(progress, cancel):
                 with fitz.open('pdf', data) as copy:
                     return ops.write_parts(copy, parts, folder, stem, progress, cancel)
-            dialog.run(work, lambda written: toast(w, _('status_split_done', len(written), folder)))
+            dialog.run(work, lambda written: saved_toast(w, _('status_split_done', len(written), folder),
+                    written[0] if written else folder))
         choose_folder(w, _('split_choose_folder'), chosen)
         return False
     dialog.on_apply = apply

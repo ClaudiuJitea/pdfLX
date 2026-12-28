@@ -2,6 +2,37 @@
 
 Detailed reference for pdfLX features. See the [README](../README.md) for an overview and installation.
 
+## Opening, reading, and saving
+
+- Open one or more PDFs with **Open** (Ctrl+O), from the arrow beside it (recent files), by
+  dropping them on the window, or from a terminal: `pdflx --page 3 report.pdf`, `pdflx --new`.
+  Each file gets its own tab. A PDF dropped on an open document can be inserted into it or opened
+  in a new tab.
+- Documents reopen on the page, zoom, and layout you left them at.
+- **Page Up/Down** and **Space** (View mode) scroll by one screen and continue on the next page;
+  **Home/End** go to the first and last page. Click the page number, or press **Ctrl+G**, to go to
+  a page. Click the zoom percentage for **Fit Width** (Ctrl+2), **Fit Page** (Ctrl+1), and fixed sizes.
+- In Edit mode **Ctrl+V** pastes text or an image at the pointer, and an image file dropped on the
+  page is inserted there.
+- pdfLX asks about every document with unsaved changes before closing or quitting, warns before
+  replacing a file that another program has changed, and offers **Save As** if a file can't be written.
+- The home button shows the start screen and keeps your documents open; press it again to return.
+
+### Preferences
+
+**Preferences** (Ctrl+,) sets the theme (system, light, or dark), the zoom and layout for documents
+you haven't opened before, whether to continue where you left off, whether to start in Edit mode,
+delete confirmation, form scripts, and how often recovery copies are written. **Clear** beside
+**Recent files** forgets the list, its previews, and reading positions.
+
+Files are kept in the standard folders (`XDG_CONFIG_HOME` and similar variables are respected):
+
+| Folder | Contents |
+|---|---|
+| `~/.config/pdflx` | Settings |
+| `~/.local/state/pdflx` | Recovery copies |
+| `~/.cache/pdflx` | Previews of recent files |
+
 ## Signatures
 
 - **Add Signature…** in Document Tools (or the signature button in the sidebar)

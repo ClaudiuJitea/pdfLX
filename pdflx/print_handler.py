@@ -1,4 +1,5 @@
 """Printing: page rendering, the print job runner and the system dialog fallback."""
+import logging
 import io
 import traceback
 
@@ -11,6 +12,8 @@ try:
 except ImportError:
     import fitz
 from .i18n import _
+
+logger = logging.getLogger(__name__)
 
 # Highest resolution sent to the printer; enough for text and scans without
 # producing huge spool files.
@@ -147,7 +150,7 @@ def print_document(parent_window, doc):
             draw_page(print_context.get_cairo_context(), doc.load_page(page_nr), print_context.get_width(),
                       print_context.get_height(), dpi=print_context.get_dpi_x() or MAX_PRINT_DPI)
         except Exception as e:
-            print(f"ERROR in print draw-page for page {page_nr}: {e}")
+            logger.warning(f"Could not draw page {page_nr}: {e}")
             traceback.print_exc()
 
     def on_done(operation, result):
@@ -170,6 +173,6 @@ def print_document(parent_window, doc):
             return True, _("print_in_progress")
         return True, None
     except Exception as e:
-        print(f"ERROR starting print operation: {e}")
+        logger.warning(f"Could not start printing: {e}")
         traceback.print_exc()
         return False, _("print_start_failed").format(e)

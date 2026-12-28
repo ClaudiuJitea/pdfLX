@@ -9,12 +9,17 @@ import unittest
 _HOME=tempfile.mkdtemp(prefix='pdflx-test-home-')
 # Share caches (fontconfig, icons) so the first script does not start cold.
 if os.path.isdir(os.path.expanduser('~/.cache')):
-    os.symlink(os.path.expanduser('~/.cache'),os.path.join(_HOME,'.cache'))
+    # Only the font cache is shared: the scripts write and clear page previews.
+    os.mkdir(os.path.join(_HOME,'.cache'))
+    os.symlink(os.path.expanduser('~/.cache/fontconfig'),os.path.join(_HOME,'.cache/fontconfig'))
 
 
 def _environment(root):
     # A throwaway HOME keeps the scripts from editing the user's pdfLX settings.
-    return dict(os.environ,G_DEBUG='fatal-criticals',PYTHONPATH=str(root),HOME=_HOME)
+    environment=dict(os.environ,G_DEBUG='fatal-criticals',PYTHONPATH=str(root),HOME=_HOME)
+    for name in ('XDG_CONFIG_HOME','XDG_CACHE_HOME','XDG_STATE_HOME'):
+        environment.pop(name,None)
+    return environment
 
 
 @unittest.skipUnless(os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY'),
@@ -102,6 +107,14 @@ class GtkReviewTests(unittest.TestCase):
                               cwd=root,env=environment,capture_output=True,text=True,timeout=30)
         self.assertEqual(result.returncode,0,result.stdout+'\n'+result.stderr)
         self.assertIn('Ctrl zoom passed',result.stdout)
+
+    def test_sessions_saving_navigation_and_recovery(self):
+        root=Path(__file__).resolve().parents[1]
+        environment=_environment(root)
+        result=subprocess.run([sys.executable,str(root/'tests/ui_session_smoke.py')],
+                              cwd=root,env=environment,capture_output=True,text=True,timeout=90)
+        self.assertEqual(result.returncode,0,result.stdout+'\n'+result.stderr)
+        self.assertIn('clipboard, and recovery passed',result.stdout)
 
     def test_right_click_actions_cover_all_elements(self):
         try:

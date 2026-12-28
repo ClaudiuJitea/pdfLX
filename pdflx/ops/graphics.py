@@ -96,9 +96,10 @@ def drawings_svg(page, clip=None):
             numbers = dashes.split(']')[0].strip('[ ')
             if numbers:
                 dash = f' stroke-dasharray="{html.escape(numbers)}"'
+        fill_rule = ' fill-rule="evenodd"' if drawing.get('even_odd') else ''
         parts.append(f'<path d="{" ".join(commands)}" fill="{fill}" stroke="{stroke}" '
                      f'stroke-width="{width_attr:g}" opacity="{opacity if opacity is not None else 1:g}"'
-                     f'{" fill-rule=\"evenodd\"" if drawing.get("even_odd") else ""}{dash}/>')
+                     f'{fill_rule}{dash}/>')
         count += 1
     parts.append('</svg>')
     if not count:

@@ -23,7 +23,7 @@ def _get_embedded_font_dir():
             logger.debug(_("dbg_embedded_font_found", fonts_dir))
             return fonts_dir
     except Exception as e:
-        print(_("err_embedded_font_not_found", e))
+        logger.warning(_("err_embedded_font_not_found", e))
     return None
 
 def _get_font_dirs():
@@ -101,7 +101,7 @@ def scan_system_fonts_async(callback_on_done=None):
     """Scan system font directories in a background thread."""
     def _scan():
         global SYSTEM_FONTS, FONT_FAMILY_LIST_SORTED, FONT_SCAN_COMPLETED
-        print("Scanning system and embedded fonts...")
+        logger.debug("Scanning system and embedded fonts...")
         font_dirs = _get_font_dirs()
         temp_fonts_data = {}
 
@@ -116,12 +116,12 @@ def scan_system_fonts_async(callback_on_done=None):
                             if style_key not in temp_fonts_data[family_name]:
                                 temp_fonts_data[family_name][style_key] = str(item)
             except Exception as e:
-                print(_("warn_scanning_dir", directory, e))
+                logger.warning(_("warn_scanning_dir", directory, e))
 
         SYSTEM_FONTS = temp_fonts_data
         FONT_FAMILY_LIST_SORTED = sorted(SYSTEM_FONTS.keys())
         FONT_SCAN_COMPLETED.set()
-        print(_("font_scan_completed", len(FONT_FAMILY_LIST_SORTED)))
+        logger.debug(_("font_scan_completed", len(FONT_FAMILY_LIST_SORTED)))
 
         if callback_on_done:
             GLib.idle_add(callback_on_done)
@@ -261,7 +261,7 @@ def find_specific_font_variant(family_name, is_bold=False, is_italic=False):
                         FONT_MATCH_CACHE[cache_key] = path
                         return path
 
-    print(f"WARNING: Could not find any font file for family '{family_name}' (normalized: '{normalized_family_name}')")
+    logger.warning(f"Could not find any font file for family '{family_name}' (normalized: '{normalized_family_name}')")
     return None
 
 UNICODE_FONT_PATH = None
@@ -277,7 +277,7 @@ def get_default_unicode_font_path():
         fc_path = _match_fontconfig(family, False, False)
         if fc_path and os.path.isfile(fc_path):
             UNICODE_FONT_PATH = fc_path
-            print(f"Default Unicode font set to: {UNICODE_FONT_PATH}")
+            logger.debug(f"Default Unicode font set to: {UNICODE_FONT_PATH}")
             return UNICODE_FONT_PATH
 
     if not FONT_SCAN_COMPLETED.is_set():
@@ -287,23 +287,23 @@ def get_default_unicode_font_path():
         path = find_specific_font_variant(family, False, False)
         if path and os.path.isfile(path):
             UNICODE_FONT_PATH = path
-            print(f"Default Unicode font set to: {UNICODE_FONT_PATH}")
+            logger.debug(f"Default Unicode font set to: {UNICODE_FONT_PATH}")
             return UNICODE_FONT_PATH
 
     if FONT_FAMILY_LIST_SORTED and SYSTEM_FONTS:
         for family_name in FONT_FAMILY_LIST_SORTED:
             if "Regular" in SYSTEM_FONTS[family_name]:
                 UNICODE_FONT_PATH = SYSTEM_FONTS[family_name]["Regular"]
-                print(f"Default Unicode font (fallback) set to: {UNICODE_FONT_PATH}")
+                logger.debug(f"Default Unicode font (fallback) set to: {UNICODE_FONT_PATH}")
                 return UNICODE_FONT_PATH
         if FONT_FAMILY_LIST_SORTED:
             first_family = FONT_FAMILY_LIST_SORTED[0]
             if SYSTEM_FONTS[first_family]:
                 UNICODE_FONT_PATH = next(iter(SYSTEM_FONTS[first_family].values()))
-                print(f"Default Unicode font (absolute fallback) set to: {UNICODE_FONT_PATH}")
+                logger.debug(f"Default Unicode font (absolute fallback) set to: {UNICODE_FONT_PATH}")
                 return UNICODE_FONT_PATH
 
-    print("CRITICAL: No fallback Unicode font could be determined after scan.")
+    logger.error("No fallback Unicode font could be determined after scan.")
     return None
 
 
